@@ -500,8 +500,10 @@ def _family_names():
         return sorted(set(FAMILY_ALIASES) | set(OWN_FAMILIES) | set(CPU_FAMILIES))
 
 
-def _bind_family(name, lc, prior):
-    """A supernova or TDE family bound to ``lc``'s bands, redshift and explosion-time window."""
+def _bind_family(name, lc, prior, **model_kw):
+    """A supernova or TDE family bound to ``lc``'s bands, redshift and explosion-time window.
+    ``model_kw`` goes to the factory of a family with its own one (``OWN_FAMILIES``), e.g.
+    ``viscous_delay_32bit=True`` for ``tde_fallback`` / ``tde_mosfit``."""
     family = FAMILY_ALIASES.get(name, name)
     is_tde = name in TDE_NAMES
     own = OWN_FAMILIES.get(name)
@@ -543,7 +545,7 @@ def _bind_family(name, lc, prior):
     if is_tde:
         return jax_models.tde_model(bands, name=name, rise="gaussian", **kw)
     if own is not None:
-        return getattr(jax_models, own)(bands, name=name, **kw)
+        return getattr(jax_models, own)(bands, name=name, **kw, **model_kw)
     cpu = CPU_FAMILIES.get(name)
     if cpu is not None:
         import importlib

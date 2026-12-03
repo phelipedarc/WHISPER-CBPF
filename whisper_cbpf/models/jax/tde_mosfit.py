@@ -217,7 +217,8 @@ def tde_mosfit_constraint_terms(tau_days, radius_phot, bhmass, rp, rphotmaxwind=
 
 
 def tde_mosfit_curve(tau_days, bhmass, starmass, b, efficiency, Tviscous, Rph0, lphoto,
-                     Leddlim=1.0, *, dense_resolution=1000, geometric=True):
+                     Leddlim=1.0, *, dense_resolution=1000, geometric=True,
+                     viscous_delay_32bit=False):
     """MOSFiT's ``Fallback`` -> ``Viscous`` -> ``TdePhotosphere`` at ``tau_days``. Traced; float64.
 
     ``tau_days`` are source-frame days since the first fall-back (the model's time zero); the
@@ -234,6 +235,9 @@ def tde_mosfit_curve(tau_days, bhmass, starmass, b, efficiency, Tviscous, Rph0, 
     before the option existed. :func:`tde_mosfit_constraint_score` and
     :func:`tde_mosfit_flux_density_mjy` pass their own ``geometric`` (default True); the constraint
     wall (:func:`tde_mosfit_constraint`) calls it with ``geometric=False``: it keeps the search.
+    ``viscous_delay_32bit=True`` runs the viscous kernel in float32 (see
+    :func:`~whisper_cbpf.models.jax.tde_fallback.viscous_log10`, ``float32``); default False, and
+    the constraint wall always keeps float64.
     """
     require_x64("tde_mosfit")
     tau = jnp.asarray(tau_days)
@@ -242,7 +246,8 @@ def tde_mosfit_curve(tau_days, bhmass, starmass, b, efficiency, Tviscous, Rph0, 
     dense = geometric_dense_times(jnp.max(jnp.where(alive, tau, 0.0)), dense_resolution)
     log_l, rstar, t_peak, beta = fallback_engine(
         dense, bhmass / 1.0e6, starmass, jnp.clip(b, 0.0, 2.0), efficiency, Leddlim)
-    lum = jnp.power(10.0, viscous_log10(t_eval, dense, log_l, Tviscous, geometric=geometric))
+    lum = jnp.power(10.0, viscous_log10(t_eval, dense, log_l, Tviscous, geometric=geometric,
+                                        float32=viscous_delay_32bit))
     lum = jnp.where(alive, lum, _L_FLOOR)
     temp, rad, rp = tde_mosfit_photosphere(lum, bhmass, starmass, rstar, t_peak, beta, Rph0,
                                            lphoto, Leddlim)
@@ -339,7 +344,8 @@ def tde_mosfit_flux_density_mjy(tau_days, nu_obs_hz, redshift, dl_cm, bhmass, st
 def tde_mosfit_ab_magnitude(tau_days, band_idx, weights, norms, lam_obs_ang, redshift, dl_cm,
                             bhmass, starmass, b, efficiency, Tviscous, Rph0, lphoto,
                             Leddlim=1.0, *, epoch_idx=None, dense_resolution=1000,
-                            geometric=True, mag_floor=40.0, dilation=True, ebv_mw=None,
+                            geometric=True, viscous_delay_32bit=False, mag_floor=40.0,
+                            dilation=True, ebv_mw=None,
                             ebv_host=None, xi_mw=None, xi_host=None, r_v_mw=3.1, r_v_host=3.1,
                             law="f99"):
     """AB magnitude of MOSFiT's ``tde`` per observation. Traced; **float64 only**.
@@ -362,13 +368,16 @@ def tde_mosfit_ab_magnitude(tau_days, band_idx, weights, norms, lam_obs_ang, red
     geometric dense grid of :func:`tde_mosfit_curve` (rule (a), the same interpolant; see
     :func:`~whisper_cbpf.models.jax.tde_fallback.viscous_log10`); False finds them by a search
     (``jnp.interp``). ``epoch_idx=None, geometric=False`` is the code before these options existed.
+    ``viscous_delay_32bit=True`` runs the viscous kernel in float32 (see
+    :func:`tde_mosfit_curve`); default False.
     """
     require_x64("tde_mosfit")
     tau = jnp.asarray(tau_days)
     alive = tau > 0.0
     _, temp, rad, _, _, _, _ = tde_mosfit_curve(
         _at_epochs(tau, epoch_idx), bhmass, starmass, b, efficiency, Tviscous, Rph0, lphoto,
-        Leddlim, dense_resolution=dense_resolution, geometric=geometric)
+        Leddlim, dense_resolution=dense_resolution, geometric=geometric,
+        viscous_delay_32bit=viscous_delay_32bit)
     # the band integral stays per observation: T and R copied to the rows of their epoch
     mag = ab_magnitude(_to_rows(temp, epoch_idx), _to_rows(rad, epoch_idx), band_idx, weights,
                        norms, lam_obs_ang, redshift, dl_cm,
@@ -473,7 +482,7 @@ def tde_mosfit_model(band_names, redshift=None, dl_cm=None, *, name="tde_mosfit_
                      dilation=True, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1,
                      law="f99", filter_set=None, band_aliases=None, default_system=None,
                      t_exp_days=0.0, constraint=None, free=None, redshift_prior=None,
-                     unique_epochs=True, geometric=True):
+                     unique_epochs=True, geometric=True, viscous_delay_32bit=False):
     """Bind dataset context to MOSFiT's ``tde`` model and return a whisper ``Model``.
 
     Photometric, so a factory rather than a registry entry: ``predict(parameters, times, bands)``
@@ -531,6 +540,14 @@ def tde_mosfit_model(band_names, redshift=None, dl_cm=None, *, name="tde_mosfit_
         code before these options existed. ``geometric`` enters the model's state (and so its
         ``model_record`` identity) only when True: a ``geometric=False`` model keeps the identity
         it had before the option existed, and the default model is identified as geometric.
+    viscous_delay_32bit : bool
+        Default False. True runs the viscous-delay convolution, about 90 % of the cost of one
+        evaluation, in float32 and everything else in float64: about 3.9x faster per step on GPUs
+        with slow float64 (RTX A6000: a 32-walker step from 7.42 to 1.92 ms, a 120 000-step
+        ``fit_batch`` from 928 to 262 s), with band magnitudes within 1.2e-4 mag of float64 (see
+        :func:`whisper_cbpf.models.jax.tde_fallback.viscous_log10`). The constraint wall keeps
+        float64. Leave it False for CPU fits and for reference results; True enters the model's
+        state, so a 32-bit model has its own ``model_record`` identity.
 
     Returns
     -------
@@ -573,8 +590,10 @@ def tde_mosfit_model(band_names, redshift=None, dl_cm=None, *, name="tde_mosfit_
         # `geometric` enters the state only when True (the default): a geometric=False model keeps
         # the state (and so the `model_record` identity) it had before the option existed, and
         # `DirectTDEPredict` reads the absent key as geometric=False, whatever the default here
+        # likewise `viscous_delay_32bit`, only when True
         engine_kw=dict(dense_resolution=dense_resolution,
-                       **({"geometric": True} if geometric else {})),
+                       **({"geometric": True} if geometric else {}),
+                       **({"viscous_delay_32bit": True} if viscous_delay_32bit else {})),
         summary="MOSFiT fall-back (Guillochon tables), viscous delay, MOSFiT photosphere",
         caller="tde_mosfit_model", unique_epochs=unique_epochs)
 
