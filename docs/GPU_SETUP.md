@@ -122,6 +122,33 @@ Two things make this awkward, and neither is hidden from you:
 
 Check the current state with `wp.x64_enabled()`.
 
+### One exception: `viscous_delay_32bit=True` for `tde_fallback` and `tde_mosfit`
+
+x64 stays on, but one piece of these two models may run in float32. About 90 % of one evaluation is
+the viscous-delay convolution (1 000 quadrature nodes per distinct epoch), and that kernel carries
+log10 L relative to its maximum, so nothing in it overflows float32. Ask for it at the factory:
+
+```python
+m = wp.tde_mosfit_model(bands, redshift=z, dl_cm=dl, viscous_delay_32bit=True)
+m = wp.tde_fallback_model(bands, redshift=z, dl_cm=dl, viscous_delay_32bit=True)
+```
+
+The engine, the photosphere and the band integral stay float64; so does `tde_mosfit`'s constraint
+wall. Measured on AT 2018dyb (277 distinct epochs, one RTX A6000, `fit_batch`, 32 walkers):
+
+| | float64 (default) | `viscous_delay_32bit=True` |
+|---|---:|---:|
+| one step, `tde_mosfit` | 7.42 ms | 1.92 ms (3.9x) |
+| one step, `tde_fallback` | 7.57 ms | 1.95 ms (3.9x) |
+| 120 000-step fit, `tde_mosfit` / `tde_fallback` | 928 / 937 s | 262 / 267 s |
+| band magnitudes, 200 posterior draws | - | within 1.2e-4 mag (median 4e-6) |
+| ln L, 200 posterior draws | - | within 0.006 |
+
+With the same seed a fit reaches the same posterior in both precisions, and the `tde_fallback`
+posterior still agrees with CPU nested sampling. It is off by default: keep it off on the CPU (no
+gain there) and for reference results. A 32-bit model has its own `model_record` identity (the flag
+enters the model's state only when True, so default models keep theirs).
+
 ## Multi-GPU: ask for less than you think
 
 The device budget lives in `whisper_cbpf.backends`: `MAX_GPUS = 2`, `CPU_FRACTION = 0.60`

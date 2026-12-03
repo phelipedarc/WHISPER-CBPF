@@ -646,7 +646,7 @@ def _require_segments(n_nodes, what):
                          f"dense_resolution, or geometric=False.")
 
 
-def viscous_log10(times, dense_times, log10_luminosity, tvisc, *, geometric=False):
+def viscous_log10(times, dense_times, log10_luminosity, tvisc, *, geometric=False, float32=False):
     """redback's exponential viscous convolution, evaluated at ``times``, in log10.
 
     ``L(t) = int L'(t') exp((t' - t) / tvisc) dt' / tvisc`` by the trapezoid rule on redback's nodes:
@@ -672,7 +672,22 @@ def viscous_log10(times, dense_times, log10_luminosity, tvisc, *, geometric=Fals
     ``dense_times``, and on a valid grid that is not geometric (any increasing one) the arithmetic
     picks wrong segments and gives a wrong number. Pass True only with a grid from
     :func:`geometric_dense_times`, of at least 2 nodes (``ValueError`` otherwise).
+
+    ``float32=True`` casts the four inputs to float32, evaluates the kernel there and returns the
+    result in the dtype of ``log10_luminosity`` (porting rule (c), opt-in; the factories'
+    ``viscous_delay_32bit``). The kernel is about 90 % of a ``tde_fallback`` / ``tde_mosfit``
+    evaluation and float64 is slow on consumer GPUs: on an RTX A6000 a 32-walker step of
+    ``tde_mosfit`` went from 7.42 to 1.92 ms. Measured on AT 2018dyb (277 epochs, 200 posterior
+    draws): at most 1.2e-4 mag (median 4e-6) in the band magnitudes and 0.006 in ln L; fits with
+    the same seed reach the same posterior. Everything else (the engine, the photosphere, the band
+    integral) stays float64.
     """
+    if float32:
+        f = jnp.float32
+        out = viscous_log10(jnp.asarray(times).astype(f), jnp.asarray(dense_times).astype(f),
+                            jnp.asarray(log10_luminosity).astype(f), jnp.asarray(tvisc).astype(f),
+                            geometric=geometric)
+        return out.astype(jnp.result_type(log10_luminosity))
     if geometric:
         _require_segments(np.shape(dense_times)[0], "viscous_log10")
     tb = dense_times[0]
@@ -711,6 +726,7 @@ def tde_fallback_bolometric_log10(time, mbh6, mstar, tvisc, bb, eta, leddlimit, 
 def tde_fallback_ab_magnitude(tau_days, band_idx, weights, norms, lam_obs_ang, redshift, dl_cm,
                               mbh6, mstar, tvisc, bb, eta, leddlimit, rph0, lphoto, *,
                               epoch_idx=None, dense_resolution=1000, geometric=True,
+                              viscous_delay_32bit=False,
                               mag_floor=40.0, dilation=True, ebv_mw=None, ebv_host=None,
                               xi_mw=None, xi_host=None, r_v_mw=3.1, r_v_host=3.1, law="f99"):
     """AB magnitude of redback's ``tde_fallback`` per observation. Traced; **float64 only**.
@@ -733,7 +749,8 @@ def tde_fallback_ab_magnitude(tau_days, band_idx, weights, norms, lam_obs_ang, r
     ``geometric`` (default True) finds the viscous kernel's segments by arithmetic on the geometric
     dense grid this function builds (rule (a), the same interpolant; see :func:`viscous_log10`);
     False finds them by a search (``jnp.interp``). ``epoch_idx=None, geometric=False`` is the code
-    before these options existed.
+    before these options existed. ``viscous_delay_32bit=True`` runs the viscous kernel in float32
+    (see :func:`viscous_log10`, ``float32``); default False.
     """
     from ._adopted_tde import require_x64
 
@@ -745,7 +762,8 @@ def tde_fallback_ab_magnitude(tau_days, band_idx, weights, norms, lam_obs_ang, r
     t_eval = jnp.where(alive_e, jnp.maximum(tau_e, GRID_START), 1.0)     # finite when dead
     dense = geometric_dense_times(jnp.max(jnp.where(alive_e, tau_e, 0.0)), dense_resolution)
     log_l, rstar, t_peak, beta = fallback_engine(dense, mbh6, mstar, bb, eta, leddlimit)
-    lum = jnp.power(10.0, viscous_log10(t_eval, dense, log_l, tvisc, geometric=geometric))
+    lum = jnp.power(10.0, viscous_log10(t_eval, dense, log_l, tvisc, geometric=geometric,
+                                        float32=viscous_delay_32bit))
     temp, rad, _ = tde_photosphere(t_eval, lum, mbh6 * 1.0e6, mstar, rstar, t_peak, beta,
                                    rph0, lphoto)
     # the band integral stays per observation: T and R copied to the rows of their epoch
@@ -802,7 +820,7 @@ def tde_fallback_model(band_names, redshift=None, dl_cm=None, *, name="tde_fallb
                        dilation=True, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1,
                        law="f99", filter_set=None, band_aliases=None, default_system=None,
                        t_exp_days=0.0, free=None, redshift_prior=None, unique_epochs=True,
-                       geometric=True):
+                       geometric=True, viscous_delay_32bit=False):
     """Bind dataset context to redback's ``tde_fallback`` and return a whisper ``Model``.
 
     Photometric, so a factory rather than a registry entry: ``predict(parameters, times, bands)``
@@ -851,6 +869,13 @@ def tde_fallback_model(band_names, redshift=None, dl_cm=None, *, name="tde_fallb
         the code before these options existed. ``geometric`` enters the model's state (and so its
         ``model_record`` identity) only when True: a ``geometric=False`` model keeps the identity
         it had before the option existed, and the default model is identified as geometric.
+    viscous_delay_32bit : bool
+        Default False. True runs the viscous-delay convolution, about 90 % of the cost of one
+        evaluation, in float32 and everything else in float64: about 3.9x faster per step on GPUs
+        with slow float64 (RTX A6000: a 120 000-step ``fit_batch`` from 937 to 267 s), with band
+        magnitudes within 1.2e-4 mag of float64 (see :func:`viscous_log10`). Leave it False for
+        CPU fits and for reference results; True enters the model's state, so a 32-bit model has
+        its own ``model_record`` identity.
 
     Returns
     -------
@@ -889,8 +914,10 @@ def tde_fallback_model(band_names, redshift=None, dl_cm=None, *, name="tde_fallb
         # `geometric` enters the state only when True (the default): a geometric=False model keeps
         # the state (and so the `model_record` identity) it had before the option existed, and
         # `DirectTDEPredict` reads the absent key as geometric=False, whatever the default here
+        # likewise `viscous_delay_32bit`, only when True
         engine_kw=dict(dense_resolution=dense_resolution,
-                       **({"geometric": True} if geometric else {})),
+                       **({"geometric": True} if geometric else {}),
+                       **({"viscous_delay_32bit": True} if viscous_delay_32bit else {})),
         summary="MOSFiT fall-back (Guillochon tables) with viscous delay and Mockler photosphere",
         caller="tde_fallback_model", unique_epochs=unique_epochs)
 

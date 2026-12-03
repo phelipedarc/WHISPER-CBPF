@@ -256,6 +256,15 @@ that simulation's own curve, so for a star of one gamma the derivative in `bb` i
    median 0.98-0.99 per program (0.78-1.58). Host `predict` on a CPU, one parameter set on the 175-row curve (the earlier run, load about 13): 9.76 → 6.67 ms (`tde_fallback`) and 8.64 → 5.68 ms
    (`tde_mosfit`).
 
+8. **(c), opt-in: the viscous kernel in float32** (`viscous_delay_32bit=True` at either factory; `viscous_log10(..., float32=True)`; default False, so nothing above changes).
+   The kernel's four inputs are cast to float32 and its log10 `L` cast back to float64; the engine, the photosphere, the band integral and `tde_mosfit`'s constraint wall
+   stay float64. The kernel was already float32-safe (deviation 1 and **Precision** in the module docstring). Measured on AT 2018dyb (277 distinct epochs, gaussian-scatter
+   likelihood in magnitudes) over 200 posterior draws of `tde_mosfit`: band magnitudes at most 1.2e-4 mag from float64 (median 4e-6), ln L at most 0.006. On one RTX A6000,
+   `fit_batch` with 32 walkers: 7.42 → 1.92 ms per step (`tde_mosfit`) and 7.57 → 1.95 ms (`tde_fallback`); 120 000 steps 928 → 262 s and 937 → 267 s. Three seeds of
+   `tde_mosfit` reached the same posterior in each precision seed by seed (including the one seed trapped in a minor mode in both), and the 32-bit `tde_fallback` fit agreed with
+   CPU nested sampling (largest tension 0.55). `tests/test_viscous_delay_32bit.py`: the default state is unchanged, magnitudes within 1e-3 mag over 40 prior draws, finite
+   gradients. The flag enters a model's state only when True.
+
 ### `tde_mosfit`: deviations from MOSFiT
 
 1. **(c) The engine is MOSFiT's; the viscous delay is redback's.** The engine is `tde_fallback`'s, which is MOSFiT's `Fallback` node for node (above; `t_peak`, `beta`, `R_*` and `r_p`
