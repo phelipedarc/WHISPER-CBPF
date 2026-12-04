@@ -6,7 +6,8 @@ message at all**.
 ## Install
 
 ```bash
-pip install "whisper-cbpf[gpu]"          # jax[cuda12], numpyro, pymc (which brings arviz)
+pip install "whisper-cbpf[gpu] @ git+https://github.com/phelipedarc/WHISPER-CBPF.git"
+# jax[cuda12], numpyro, pymc (which brings arviz)
 # pymc ships inside [gpu] -- the two pymc_jax_gpu_* samplers need no extra install
 ```
 

@@ -1,0 +1,7 @@
+/* Keep figures inside the text column, and give the index cards some air. */
+.bd-article img, article img { max-width: 100%; height: auto; }
+.sd-card { margin-bottom: 0.6rem; }
+.sd-card-title { font-weight: 600; }
+table.docutils td, table.docutils th { padding: 0.3rem 0.6rem; }
+/* Notebook tutorials: wrap long code lines; outputs keep their columns and scroll. */
+div.cell_input div.highlight pre { white-space: pre-wrap; word-break: break-word; }

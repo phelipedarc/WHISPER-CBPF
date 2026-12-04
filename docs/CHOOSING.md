@@ -167,7 +167,7 @@ parameter names are disjoint, so a mistake raises rather than silently fitting t
 |---|---|---|
 | `csm_interaction` | Chevalier–Chatzopoulos CSM interaction (redback's) | **Not** `csm_shock_and_arnett`, which is Margalit's shell breakout plus nickel: different parameters and different physics, two hypotheses rather than one model. |
 | `shock_cooling`, `shocked_cocoon` | Piro shock cooling alone; shocked jet cocoon | Each carries its own photosphere. |
-| `general_magnetar_driven` | relativistic magnetar-driven ejecta (an ODE) | Needs float64. Uses `diffrax` when installed (`pip install "whisper-cbpf[ode]"`), a built-in fixed-step solver otherwise. |
+| `general_magnetar_driven` | relativistic magnetar-driven ejecta (an ODE) | Needs float64. Uses `diffrax` when installed (`pip install "whisper-cbpf[ode] @ git+https://github.com/phelipedarc/WHISPER-CBPF.git"`), a built-in fixed-step solver otherwise. |
 | `tde_fallback`, `tde_analytical` | MOSFiT-style fall-back with viscous delay; `t^-5/3` fall-back through diffusion | Both need float64. `tde_analytical` is walled by redback's two constraints. |
 | `metzger_kilonova`, `magnetar_boosted_kilonova` | Metzger (2017) multi-shell kilonova, and with a central magnetar | **Not** comparable parameter for parameter with `kilonova_one_jax` (a one-zone Arnett model): different parameters (`beta`, a velocity profile) and different physics. Float32 is safe. |
 | `bazin_sne`, `villar_sne`, `smooth_exponential_powerlaw`, `exp_rise_powerlaw_decline` | per-band phenomenological shapes | Built with `wp.register_phenomenological(model, bands)`, not bound by name in `wp.compare`; the amplitude prior is a placeholder, so pass `prior=`. |
