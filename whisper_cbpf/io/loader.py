@@ -9,7 +9,7 @@ import pandas as pd
 
 from . import surveys as _surveys
 from .bands import FILTER_LOOKUP, group_bands, normalize_bands, resolve_bands
-from .schema import LightCurve
+from .schema import _SCALAR_META, VALID_DATA_MODES, LightCurve
 from .units import to_canonical
 
 # Canonical field -> accepted header synonyms (matched case-insensitively).
@@ -47,6 +47,61 @@ def _read_table(path, delimiter=None):
         return pd.read_csv(path, sep=None, engine="python")
     except Exception:
         return pd.read_csv(path)
+
+
+#: The first line of an ECSV file (astropy's Enhanced Character Separated Values).
+ECSV_SIGNATURE = "# %ECSV"
+#: Meta keys the loader writes itself; an ECSV file's own values for them are not carried over.
+_LOADER_META = ("source_file", "n_rows_raw", "n_rows_kept")
+
+
+def _is_ecsv(path):
+    """True for a file path ending in ``.ecsv`` or whose first line is ``# %ECSV ...``."""
+    if not isinstance(path, (str, Path)):
+        return False
+    p = Path(path)
+    if p.suffix.lower() == ".ecsv":
+        return True
+    try:
+        with open(p, encoding="utf-8", errors="ignore") as fh:
+            return fh.readline().lstrip().startswith(ECSV_SIGNATURE)
+    except (OSError, ValueError):
+        return False
+
+
+def _read_ecsv(path):
+    """An ECSV file read with astropy's ECSV reader: its columns as a
+    DataFrame (masked cells as NaN), its ``meta``, each column's unit (``None`` when it has none),
+    and whether whisper wrote it (``LightCurve.write`` records ``data_mode`` in the header, and
+    its columns are in whisper's canonical units)."""
+    from astropy import units as u
+    from astropy.time import Time
+
+    from astropy.table import Table
+
+    # astropy's own Table: LightCurve.read would fill in a data_mode the file does not have
+    tab = Table.read(path, format="ascii.ecsv")
+    data, units = {}, {}
+    for c in tab.colnames:
+        col = tab[c]
+        if isinstance(col, Time):           # an astropy Time column: whisper's clock is MJD
+            data[c] = np.asarray(np.ma.filled(np.ma.asarray(col.mjd, dtype=float), np.nan))
+            units[c] = None
+            continue
+        kind = col.dtype.kind
+        if kind in "fiu":
+            vals = np.ma.filled(np.ma.asarray(col, dtype=float), np.nan)
+        elif kind == "b":
+            vals = np.ma.filled(np.ma.asarray(col), False)
+        else:
+            vals = np.ma.filled(np.ma.asarray(col).astype(str), "")
+        data[c] = np.asarray(vals)
+        unit = getattr(col, "unit", None)
+        # astropy's AB magnitude unit, mag(AB), is whisper's magnitude scale itself
+        units[c] = None if unit is None else ("mag" if unit == u.ABmag else str(unit))
+    meta = dict(tab.meta)
+    return {"df": pd.DataFrame(data), "meta": meta, "units": units,
+            "own": "data_mode" in meta}
 
 
 def _norm(header):
@@ -137,6 +192,20 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
     ``ztfg``), and bad rows are dropped (non-finite values, non-positive errors; upper limits are
     kept). Magnitude and flux inputs are both accepted.
 
+    An ECSV file (a path ending in ``.ecsv``, or whose first line is ``# %ECSV``), such as one
+    written by ``lc.write(path, format="ascii.ecsv")``, is read with astropy's ECSV reader (as
+    ``LightCurve.read(path, format="ascii.ecsv")`` does) and then goes through the same column,
+    band, unit and selection rules. Its header fills what the arguments leave out: ``name``,
+    ``redshift`` (then ``redshift_prior`` when the redshift is unknown), ``luminosity_distance``
+    and ``data_mode``; a column's unit is its ``flux_unit`` / ``magnitude_unit``; stored
+    ``lambda_eff`` and ``zero_point`` columns are kept; and its other ``meta`` entries
+    (``upper_limit_sigma``, ``time_reference``, ``explosion_mjd``, ...) are carried over. An ECSV
+    file whisper wrote is in whisper's canonical units (Jy, AB magnitudes), so it loads without
+    the missing-unit warning. ``time`` is read on the file's own clock (days since its
+    ``time_reference`` when it has one, so ``time_min`` / ``time_max`` are on that clock), and an
+    astropy ``Time`` column as MJD; ``explosion_date`` is an MJD in every case. A ``mag(AB)``
+    column unit is read as AB magnitudes.
+
     With ``survey="ztf"`` or ``"lsst"`` the records are read in the broker's own fields (ALeRCE, the
     ZTF alert packet, Fink, the Rubin alert packet) and turned into difference-imaging AB magnitudes:
     ZTF ``magpsf`` / ``sigmapsf`` where ``isdiffpos`` is positive, with ``diffmaglim`` non-detections
@@ -155,8 +224,9 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
     Parameters
     ----------
     path : str, pathlib.Path, file-like, pandas.DataFrame or list of dict
-        The data: a CSV (or, with ``survey=``, a ``.json`` file), a table, or a list of records. With
-        ``survey=`` also one alert packet or ALeRCE's ``{"detections": ..., "non_detections": ...}``.
+        The data: a CSV or ECSV file (or, with ``survey=``, a ``.json`` file), a table, or a list
+        of records. With ``survey=`` also one alert packet or ALeRCE's
+        ``{"detections": ..., "non_detections": ...}``.
     survey : {"ztf", "lsst"}, optional
         Read ``path`` as that survey's alert photometry (see above).
     limits : same types as ``path``, optional
@@ -165,7 +235,8 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
     name : str, optional
         Object name; defaults to a name / ``objectId`` / ``diaObjectId`` field.
     redshift : float, optional
-        Priority: this argument, then a ``redshift`` column, then unknown. Unknown does not fail: the
+        Priority: this argument, then an ECSV header's ``redshift``, then a ``redshift`` column,
+        then unknown. Unknown does not fail: the
         light curve records ``redshift_known=False`` and a default ``redshift_prior``, with a
         warning. ``z >= 0``; ``z == 0`` needs ``luminosity_distance``.
     luminosity_distance : float, optional
@@ -203,7 +274,7 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
     explosion_date : float, optional
         MJD of day 0: ``time`` becomes days since it (:meth:`LightCurve.set_explosion_date`).
     delimiter : str, optional
-        CSV delimiter; sniffed when omitted.
+        CSV delimiter; sniffed when omitted. Not used for ECSV (the header declares it).
     resolve_band_info : bool, default True
         Fill per-point ``lambda_eff`` and ``zero_point`` from the band labels.
     svo_fallback : bool, default True
@@ -224,7 +295,8 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
         A missing time, band or measurement field; ``bands`` that match nothing; an unknown survey,
         band, or an argument the preset fixes itself (``column_map``, ``band_lookup``, ...);
         ``magpsf_corr`` or ``scienceFlux`` without the difference-image field; and, with
-        ``survey=``, no detection left after the cuts (not enough data to fit).
+        ``survey=``, no detection left after the cuts (not enough data to fit); ``survey=``,
+        ``limits=`` or ``delimiter=`` with an ECSV file.
 
     See Also
     --------
@@ -267,7 +339,29 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
     [25.207, 23.9]
     >>> lc.set_time_reference(lc.meta["first_detection_mjd"], "first detection").time.tolist()
     [-2.0, 0.0]
+
+    An ECSV file round-trips: its header keeps the name, the redshift and the limits'
+    significance, and the loader's selections apply as to any table.
+
+    >>> import os, tempfile
+    >>> lc = wp.LightCurve(time=[60000.0, 60001.0, 60003.0], band=["ztfg", "ztfr", "ztfg"],
+    ...                    flux=[1e-4, 2e-4, 1.5e-4], flux_err=[1e-5, 1e-5, 1e-5], name="demo",
+    ...                    redshift=0.05, meta={"upper_limit_sigma": 3.0})
+    >>> path = os.path.join(tempfile.mkdtemp(), "demo.ecsv")
+    >>> lc.write(path, format="ascii.ecsv")
+    >>> back = wp.load_lightcurve(path, bands="ztfg", explosion_date=59999.0)
+    >>> back.name, back.redshift, back.time.tolist(), back.meta["upper_limit_sigma"]
+    ('demo', 0.05, [1.0, 4.0], 3.0)
     """
+    ecsv = _is_ecsv(path)
+    if ecsv and (survey is not None or limits is not None or delimiter is not None):
+        given = [k for k, v in (("survey", survey), ("limits", limits),
+                                ("delimiter", delimiter)) if v is not None]
+        raise ValueError(
+            f"{', '.join(given)} cannot be used with an ECSV file ({path}): the survey presets "
+            f"read alert records, and an ECSV header declares its own columns and delimiter. "
+            f"Leave {'it' if len(given) == 1 else 'them'} out.")
+    ecsv = _read_ecsv(path) if ecsv else None
     if survey is not None:
         survey = _surveys.check_survey(survey)
         _check_survey_arguments(survey, {
@@ -284,7 +378,7 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
             raise ValueError(
                 "limits= is read by the survey presets only: pass survey='ztf' or survey='lsst', "
                 "or put the limits in the table as rows with upper_limit=True.")
-        df = _read_table(path, delimiter)
+        df = ecsv["df"] if ecsv is not None else _read_table(path, delimiter)
         cols = _resolve_columns(df.columns, column_map)
         survey_info = None
     source = (str(path) if isinstance(path, (str, Path)) else f"<{type(path).__name__}>")
@@ -331,6 +425,22 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
             for s in df[cols["system"]].to_numpy()
         ])
 
+    header = ecsv["meta"] if ecsv is not None else {}
+    own_units = ecsv is not None and ecsv["own"]
+    if ecsv is not None:
+        if name is None and header.get("name") is not None:
+            name = str(header["name"])
+        if redshift is None and header.get("redshift") is not None:
+            redshift = header["redshift"]
+        if luminosity_distance is None:
+            luminosity_distance = header.get("luminosity_distance")
+        if data_mode is None and header.get("data_mode") in VALID_DATA_MODES:
+            data_mode = header["data_mode"]
+        if flux_unit is None and "flux" in cols:
+            flux_unit = ecsv["units"].get(cols["flux"])
+        if magnitude_unit is None and "magnitude" in cols:
+            magnitude_unit = ecsv["units"].get(cols["magnitude"])
+
     if name is None and "name" in cols and len(df):
         name = str(df[cols["name"]].iloc[0])
     if name is None and survey_info is not None:
@@ -354,15 +464,27 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
     lambda_eff = zero_point = None
     if resolve_band_info:
         lambda_eff, zero_point, _ = resolve_bands(band, svo_fallback=svo_fallback)
+    if ecsv is not None:            # an ECSV file's own per-point values win where they are finite
+        stored = {c: pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+                  for c in ("lambda_eff", "zero_point") if c in df.columns}
+        if "lambda_eff" in stored:
+            lambda_eff = (stored["lambda_eff"] if lambda_eff is None else
+                          np.where(np.isfinite(stored["lambda_eff"]), stored["lambda_eff"],
+                                   lambda_eff))
+        if "zero_point" in stored:
+            zero_point = (stored["zero_point"] if zero_point is None else
+                          np.where(np.isfinite(stored["zero_point"]), stored["zero_point"],
+                                   zero_point))
 
     # --- astropy unit handling: convert flux/magnitude columns to canonical units ---
     # (a survey preset has written AB magnitudes itself, so there is no unit to guess)
     if magnitude is not None:
         magnitude = to_canonical(magnitude, magnitude_unit, "magnitude",
-                                 warn_default=survey is None)
+                                 warn_default=survey is None and not own_units)
     if flux is not None:
         flux_mode = data_mode if data_mode == "flux" else "flux_density"
-        flux = to_canonical(flux, flux_unit, flux_mode, lambda_eff=lambda_eff, warn_default=True)
+        flux = to_canonical(flux, flux_unit, flux_mode, lambda_eff=lambda_eff,
+                            warn_default=not own_units)
         if flux_err is not None:
             flux_err = to_canonical(flux_err, flux_unit, flux_mode,
                                     lambda_eff=lambda_eff, warn_default=False)
@@ -394,12 +516,16 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
         flux=m(flux), flux_err=m(flux_err), upper_limit=m(upper_limit), system=m(system),
         lambda_eff=m(lambda_eff), zero_point=m(zero_point),
         name=name, redshift=redshift, luminosity_distance=luminosity_distance, data_mode=data_mode,
+        redshift_prior=header.get("redshift_prior") if redshift is None else None,
         meta={"source_file": source,
               "n_rows_raw": int(len(df) if survey_info is None else survey_info["n_rows_raw"]),
               "n_rows_kept": int(mask.sum())},
     )
     if time_converted:
         lc.meta["time_converted"] = time_converted
+    for key, value in header.items():           # an ECSV header's other entries
+        if key not in _SCALAR_META and key not in _LOADER_META:
+            lc.meta.setdefault(key, value)
 
     if bands is not None:
         lc = _select_bands(lc, bands, survey=survey, normalize=normalize, aliases=band_aliases,
@@ -412,6 +538,11 @@ def load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None,
     else:
         lc = _finish_survey(lc, survey_info, min_snr)
     if explosion_date is not None:
+        ref = header.get("time_reference_mjd")
+        if ref is not None and np.isfinite(float(ref)):
+            # an ECSV file on days since its own reference: back to MJD, the clock of explosion_date
+            lc = lc.copy()
+            lc["time"] = lc["time"].data + float(ref)
         lc = lc.set_explosion_date(explosion_date)
     return lc
 

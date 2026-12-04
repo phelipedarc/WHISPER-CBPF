@@ -31,6 +31,33 @@ prior of a free `t_exp` all change.
   least 1 is refused, and `wp.fit` checks its sampler and `init=` before the ABC step runs. Tests:
   `tests/test_abc_time_prior.py` (CPU) and `tests/test_abc_time_prior_gpu.py` (skipped without a
   GPU).
+- **`wp.load_lightcurve` reads ECSV files**: a path ending in `.ecsv`, or whose first line is
+  `# %ECSV` (as `lc.write(path, format="ascii.ecsv")` writes), is read with astropy's ECSV reader
+  (as `LightCurve.read(path, format="ascii.ecsv")` does) and then takes the loader's usual column, band, unit
+  and selection rules (`bands=`, `time_min`/`time_max`, `min_snr=`, `explosion_date=`, ...). Before,
+  it was parsed as CSV and raised a pandas `ParserError`. The header fills what the arguments leave
+  out (`name`, `redshift`, then `redshift_prior`, `luminosity_distance`, `data_mode`), column units
+  are the flux and magnitude units, stored `lambda_eff` / `zero_point` are kept, and the other
+  `meta` entries (`upper_limit_sigma`, `time_reference`, ...) are carried over. A file whisper
+  wrote loads without the missing-unit warning (another program's file keeps it, and its
+  `data_mode` comes from its columns). An astropy `Time` column is read as MJD, a `mag(AB)` unit as
+  AB magnitudes, and `explosion_date=` is an MJD even for a file already on days since its own
+  `time_reference`. `survey=`, `limits=` and `delimiter=` with an ECSV file are refused. Tests:
+  `tests/test_loader.py`.
+- **`wp.compare` keeps the likelihood's `sigma` for models given by name**:
+  `wp.compare(lc, ["tde_analytical", "arnett"], likelihood="gaussian_scatter", ...)` now fits the
+  free scatter `sigma` in every model. Before, a `sigma` prior was dropped (a Prior for every model
+  was cut to each model's parameters, and `{"sigma": ...}` was read as `{model: Prior}`), and the
+  JAX density raised "fits a free scatter on 'sigma', which is not in the prior". `sigma` (the
+  likelihood's `scatter_param`) can be given in a Prior for every model (it may hold nothing else:
+  each model keeps its default prior), as a distribution in the dict beside `{model: Prior}`
+  entries, or inside one model's Prior. When none is given, `compare` uses
+  `LogUniform(1e-3, 2.0)` (`whisper_cbpf.compare.DEFAULT_SCATTER_PRIOR`, in the units of the fit
+  space), warns, and lists it among the caveats. `sigma` counts in `n_params` (the `k` of BIC);
+  the priors used are in `settings["likelihood_priors"]`. `{model: Prior}` dicts work as before.
+  A Prior holding only `sigma` with a likelihood that fits no scatter (`"gaussian"`, `"mixture"`)
+  is refused with a ValueError naming `likelihood="gaussian_scatter"`.
+  Tests: `tests/test_compare_likelihood_params.py`.
 - **`wp.default_t_exp_prior(lc, window=None)`** (also `whisper_cbpf.io.default_t_exp_prior`): the
   explosion-time prior a fit gives a free `t_exp` by default, `Uniform(anchor - window, first
   detection)`, named `"t_exp"`. The anchor is the last upper limit before the first detection when
