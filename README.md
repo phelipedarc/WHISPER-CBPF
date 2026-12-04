@@ -2,20 +2,40 @@
 
 Bayesian model comparison for astronomical transient light curves (supernovae, kilonovae and tidal
 disruption events) on CPU or GPU, from a survey alert to a ranked, checked and explained answer.
+WHISPER is the inference core of the transient pipeline being integrated at CBPF, and is open to
+the whole community.
+
+**Physical models from redback.** WHISPER's physical transient models come from
+[redback](https://github.com/nikhil-sarin/redback) (Sarin et al. 2024, MNRAS 531, 1203). Many of
+them are reimplemented in JAX here, so they run on a GPU and give gradients to the samplers; the
+original redback CPU versions are available too (the `[models]` extra), so you choose whichever
+suits your problem. Please cite redback when you use these models. Further models are planned,
+among them electromagnetic counterparts of binary black hole mergers in AGN disks.
 
 ```bash
 pip install "git+https://github.com/phelipedarc/WHISPER-CBPF.git"
 pip install jax           # the supernova and TDE models, on a CPU; on an NVIDIA GPU use [gpu]
 ```
 
+Once WHISPER-CBPF is released on PyPI, `pip install whisper-cbpf` (with the same extras) replaces
+the GitHub form above.
+
 The supernova and TDE families (`"arnett"`, `"magnetar"`, `"tde"`, ...), and so the quickstart
 below, are JAX models, which the base install alone cannot run. `pip install jax` adds them on a
 CPU; the `[gpu]` extra ([Install options](#install-options)) on an NVIDIA GPU.
 
-> **Status: alpha (0.2.0).** The package installs and runs, but not every sampler has been validated
-> to the same level. Read [Known limitations](#known-limitations) before publishing a number.
+> **Status: alpha.** The interface can still change between releases; see
+> [`CHANGELOG.md`](CHANGELOG.md).
 
 ## From an LSST alert to a ranked answer
+
+The example alert is a synthetic supernova from the repository; fetch it first (a checkout already
+has it):
+
+```bash
+curl --create-dirs -o tests/data/lsst_alert_sn.json \
+  https://raw.githubusercontent.com/phelipedarc/WHISPER-CBPF/main/tests/data/lsst_alert_sn.json
+```
 
 ```python
 import jax; jax.config.update("jax_enable_x64", True)    # supernova and TDE models need float64
@@ -26,8 +46,7 @@ print(cmp.summary())
 cmp.report("out/")
 ```
 
-This reads a Rubin alert packet (a synthetic supernova shipped in `tests/data`, so the path works
-from a checkout), fits both supernova models, finds each fit's likelihood peak, checks each fit's
+This reads a Rubin alert packet, fits both supernova models, finds each fit's likelihood peak, checks each fit's
 convergence, ranks the models by BIC with weights and a Jeffreys grade, and writes `out/report.html`,
 one self-contained page with the ranking, the figures, the diagnostics and the facts behind every
 number.
@@ -46,8 +65,9 @@ on one GPU: [`docs/LSST_ALERTS.md`](docs/LSST_ALERTS.md).
 ```python
 import whisper_cbpf as wp
 
-# 1. Load a light curve. AT2017GFO is in the repository, so this path works from a checkout.
-lc = wp.load_lightcurve("tests/data/at2017gfo.csv", redshift=0.0098)
+# 1. Load a light curve. A CSV can be read straight from a URL (or a local path).
+url = "https://raw.githubusercontent.com/phelipedarc/WHISPER-CBPF/main/tests/data/at2017gfo.csv"
+lc = wp.load_lightcurve(url, redshift=0.0098)
 lc = lc.select_bands(["g"]).set_explosion_date(57982.529).select_time_window(0.0, 10.0)
 print(lc.n_points)          # 53
 
@@ -215,6 +235,7 @@ Five extras, combinable:
 
 ```bash
 pip install "whisper-cbpf[gpu,models,sbi,analysis,ode] @ git+https://github.com/phelipedarc/WHISPER-CBPF.git"
+# after the PyPI release:  pip install "whisper-cbpf[gpu,models,sbi,analysis,ode]"
 ```
 
 | Extra | Gives you |
@@ -272,6 +293,9 @@ Honest list, so you do not discover these in review:
 * **A WAIC whose `p_waic` is flagged unreliable is not a number** — check the flag before quoting it.
 
 ## Documentation
+
+The full documentation, with tutorials, is at **<https://whisper-cbpf.readthedocs.io>**. The
+longer guides below are also part of it.
 
 | | |
 |---|---|

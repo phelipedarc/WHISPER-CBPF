@@ -16,6 +16,8 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: OS Independent",
     "Intended Audience :: Science/Research",
@@ -60,7 +62,8 @@ gpu = [
 
 # Physical models and their priors, via redback (which also pulls bilby, sncosmo, afterglowpy).
 # Needed for `two_component_kilonova` on CPU and for the TDE / supernova priors, read from
-# redback's own .prior files at runtime. redback pins numpy==1.26 / scipy<1.14.
+# redback's own .prior files at runtime. redback 1.21 installs alongside numpy 2.x, though pip may
+# move numpy to an older 2.x release to satisfy it.
 # pyphot is the SVO Filter Profile Service client (io.svo): filter metadata and transmission curves
 # for a band given by SVO ID. astroquery still works as the fallback if installed.
 models = ["redback>=1.12", "pyphot>=2.1"]
@@ -86,7 +89,7 @@ dev = ["pytest", "pytest-cov", "build", "astroquery>=0.4.6", "redback>=1.20,<1.2
 [project.urls]
 Homepage = "https://github.com/phelipedarc/WHISPER-CBPF"
 Repository = "https://github.com/phelipedarc/WHISPER-CBPF"
-Documentation = "https://github.com/phelipedarc/WHISPER-CBPF/tree/main/docs"
+Documentation = "https://whisper-cbpf.readthedocs.io"
 Issues = "https://github.com/phelipedarc/WHISPER-CBPF/issues"
 
 [project.scripts]
