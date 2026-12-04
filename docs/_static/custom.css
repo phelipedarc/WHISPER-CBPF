@@ -5,3 +5,5 @@
 table.docutils td, table.docutils th { padding: 0.3rem 0.6rem; }
 /* Notebook tutorials: wrap long code lines; outputs keep their columns and scroll. */
 div.cell_input div.highlight pre { white-space: pre-wrap; word-break: break-word; }
+/* The logo is a dark banner: round its corners so it sits as a badge on the light theme too. */
+.sidebar-logo { border-radius: 10px; }

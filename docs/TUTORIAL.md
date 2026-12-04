@@ -10,8 +10,9 @@ nested sampling and SNPE), and **ranking models, checking the fits and explainin
 > history, in the legacy repositories
 > [WHISPER_AI @ `8ba3843`](https://github.com/phelipedarc/WHISPER_AI/tree/8ba3843) and
 > [whisper-GPU @ `10796a0`](https://github.com/phelipedarc/whisper-GPU/tree/10796a0)
-> (discontinued; superseded by whisper_cbpf), pinned at those commits so they cannot rot. Coming
-> from the discontinued `whisper_labia` or `whisper_gpu`? See [`MIGRATION.md`](MIGRATION.md).
+> (discontinued; superseded by whisper_cbpf), pinned at those commits so they cannot rot.
+
+% Coming from the discontinued `whisper_labia` or `whisper_gpu`? See [`MIGRATION.md`](MIGRATION.md).
 
 ```python
 import whisper_cbpf as wp
