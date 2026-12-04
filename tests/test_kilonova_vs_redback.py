@@ -133,7 +133,9 @@ def test_documented_divergence_from_redback_is_late_time_only():
     jax_L = np.asarray(kn.bolometric(jnp.asarray(t_s), mej, vej, kappa)[0],
                        dtype=np.float64) * kn.LSCALE
     ref_L = reference_bolometric(t_s, mej, vej, kappa)
-    rb = rb_L[idx]
+    # redback >= 1.21 carries Arnett's factor of two (kilonova.py, ARNETT_PREFACTOR); the
+    # reference below is written with redback 1.20's normalisation
+    rb = rb_L[idx] / kn.redback_arnett_prefactor()
 
     # the JAX port tracks the converged reference at every epoch, inside the horizon and outside
     assert np.max(np.abs(jax_L - ref_L) / ref_L) < 1e-3, np.abs(jax_L - ref_L) / ref_L
@@ -242,7 +244,8 @@ KN_CASES = [                           # (mej, vej, kappa, temperature_floor)
 
 @pytest.mark.parametrize("mej,vej,kappa,tf", KN_CASES)
 def test_factory_default_is_redback_at_every_epoch(mej, vej, kappa, tf):
-    """``kilonova_model``'s default reproduces redback 1.20 out to 30 d.
+    """``kilonova_model``'s default grid reproduces the installed redback out to 30 d (with its
+    diffusion normalisation, ``arnett_prefactor=kn.redback_arnett_prefactor()``).
 
     It used to follow the converged quadrature only (identity 6), which leaves redback past
     ~2.66 t_diff. Now the default is redback's own 500-node grid and the converged one is
@@ -266,12 +269,14 @@ def test_factory_default_is_redback_at_every_epoch(mej, vej, kappa, tf):
 
         # mag_floor lifted: the red, late epochs of the kappa = 25 case sit past 40 mag, and the
         # default floor would clamp them (a separate deviation)
-        mag = -2.5 * np.log10(kilonova_model(["a", "b"], z, dl, filter_set=fs, mag_floor=99.0)
-                              .predict(p, t, bands) / 3631.0)
+        ap = kn.redback_arnett_prefactor()                 # the installed redback's kernel
+        mag = -2.5 * np.log10(kilonova_model(["a", "b"], z, dl, filter_set=fs, mag_floor=99.0,
+                                             arnett_prefactor=ap).predict(p, t, bands) / 3631.0)
         assert np.max(np.abs(mag - ref)) < 1e-6, np.max(np.abs(mag - ref))
 
         conv = -2.5 * np.log10(kilonova_model(["a", "b"], z, dl, filter_set=fs, time_grid=None,
-                                              mag_floor=99.0).predict(p, t, bands) / 3631.0)
+                                              mag_floor=99.0, arnett_prefactor=ap)
+                               .predict(p, t, bands) / 3631.0)
         late = t > 2.66 * t_diff_days(mej, vej, kappa)     # none for kappa = 25: t_diff = 23 d
         if late.any():
             print(f"\nmej={mej} kappa={kappa}: converged - redback at t > 2.66 t_diff: "
@@ -279,6 +284,53 @@ def test_factory_default_is_redback_at_every_epoch(mej, vej, kappa, tf):
                   f"{np.max((conv - ref)[late]):+.3f}; inside: "
                   f"{np.max(np.abs(conv - ref)[~late]):.4f}")
         assert np.max(np.abs(conv - ref)[~late]) < 0.02
+    finally:
+        jax.config.update("jax_enable_x64", was)
+
+
+def test_arnett_prefactor_pins_redback_1_20_and_1_21_kernels(monkeypatch):
+    """REGRESSION for redback 1.21.0 (commit ac49bf30), which doubled the one-component
+    kilonova's diffusion kernel: the port at its default (1.0) is redback 1.20, at 2.0 it is
+    redback 1.21, both to <= 1e-6 mag, whichever of the two is installed -- the other kernel is
+    rebuilt in-process by scaling redback's ``_kilonova_diffusion_luminosity``, which is linear
+    in the heating rate. And ``redback_arnett_prefactor`` reads the installed one correctly:
+    redback's kernel on a constant heating rate must tend to ``prefactor / 2``."""
+    pytest.importorskip("redback")
+    import redback.transient_models.kilonova_models as rkm
+
+    from whisper_cbpf.models import redback_adapter as RA
+    from whisper_cbpf.models.jax import kilonova_model
+
+    if not hasattr(rkm, "_kilonova_diffusion_luminosity"):
+        pytest.skip("redback < 1.20 has no separate diffusion kernel to rescale")
+    installed = kn.redback_arnett_prefactor()
+    tt = np.linspace(0.0, 40.0, 20001)
+    late = rkm._kilonova_diffusion_luminosity(tt, np.ones_like(tt), diffusion_timescale=2.0)[-1]
+    assert abs(late - installed / 2.0) < 1e-3, (installed, late)
+
+    was = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)
+    try:
+        z = 0.051
+        dl = RA.redback_luminosity_distance_cm(z, "one_component_kilonova_model")
+        fs = _top_hat_filter_set()
+        t = np.geomspace(0.3, 12.0, 24)
+        bidx = np.arange(t.size) % 2
+        p = dict(mej=0.03, vej=0.2, kappa=3.0, temperature_floor=3000.0)
+        kernel = rkm._kilonova_diffusion_luminosity
+        mags = {}
+        for version, prefactor in (("1.20", 1.0), ("1.21", 2.0)):
+            scale = prefactor / installed
+            monkeypatch.setattr(rkm, "_kilonova_diffusion_luminosity",
+                                lambda *a, s=scale, **k: s * kernel(*a, **k))
+            ref = _redback_band_magnitudes("one_component_kilonova_model", t, bidx, fs, z, **p)
+            m = kilonova_model(["a", "b"], z, dl, filter_set=fs, mag_floor=99.0,
+                               **({} if prefactor == 1.0 else {"arnett_prefactor": prefactor}))
+            mags[version] = -2.5 * np.log10(m.predict(p, t, np.array(["a", "b"])[bidx]) / 3631.0)
+            assert np.max(np.abs(mags[version] - ref)) < 1e-6, (
+                version, np.max(np.abs(mags[version] - ref)))
+        # the two kernels are far apart in band magnitude, so the comparison above has teeth
+        assert np.min(mags["1.20"] - mags["1.21"]) > 0.5
     finally:
         jax.config.update("jax_enable_x64", was)
 
@@ -303,7 +355,8 @@ def test_two_component_default_is_the_sum_of_two_redback_one_component_calls():
                  dict(mej=0.04, vej=0.12, kappa=12.0, temperature_floor=1500.0)]
         flux = sum(10 ** (-0.4 * _redback_band_magnitudes("one_component_kilonova_model", t,
                                                            bidx, fs, z, **c)) for c in comps)
-        m = kilonova_two_model(["a", "b"], z, dl, filter_set=fs)
+        m = kilonova_two_model(["a", "b"], z, dl, filter_set=fs,
+                               arnett_prefactor=kn.redback_arnett_prefactor())
         p = {f"{k}_{c}": v for c, comp in zip(("blue", "red"), comps) for k, v in comp.items()}
         mag = -2.5 * np.log10(m.predict(p, t, np.array(["a", "b"])[bidx]) / 3631.0)
         assert np.max(np.abs(mag + 2.5 * np.log10(flux))) < 1e-6
@@ -378,8 +431,9 @@ def test_a_pre_merger_epoch_moves_the_jax_and_cpu_grids_alike():
         dl = RA.redback_luminosity_distance_cm(z, "one_component_kilonova_model")
         t = np.concatenate([[-2.0, -0.5], np.geomspace(0.3, 15.0, 15)])
         b = np.array(["lsstg", "lsstr"] + bands * 5)
-        one = kilonova_model(bands, z, dl, mag_floor=99.0)
-        two = kilonova_two_model(bands, z, dl, mag_floor=99.0)
+        ap = kn.redback_arnett_prefactor()
+        one = kilonova_model(bands, z, dl, mag_floor=99.0, arnett_prefactor=ap)
+        two = kilonova_two_model(bands, z, dl, mag_floor=99.0, arnett_prefactor=ap)
         pairs = [(RA.redback_model("one_component_kilonova_model", bands, redshift=z), one, {}),
                  (wp.get_model("two_component_kilonova"), two, two.param_aliases)]
         rng = np.random.default_rng(0)
@@ -447,7 +501,8 @@ def test_two_component_names_pair_with_the_cpu_model_through_param_aliases():
     try:
         z = 0.0098
         dl = RA.redback_luminosity_distance_cm(z, "one_component_kilonova_model")
-        m = register_kilonova_two(["ztfg", "ztfr"], z, dl, name="kn2_alias_test")
+        m = register_kilonova_two(["ztfg", "ztfr"], z, dl, name="kn2_alias_test",
+                                  arnett_prefactor=kn.redback_arnett_prefactor())
         aliases = wp.get_model("kn2_alias_test").param_aliases
         assert aliases == m.param_aliases and sorted(aliases) == sorted(m.parameters)
         cpu_names = [p for p in tck.PARAMETERS if p != "redshift"]

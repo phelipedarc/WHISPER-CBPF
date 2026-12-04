@@ -207,7 +207,53 @@ GL_WI = 0.5 * _GLW_I
 # The switch is a PYTHON float compared at TRACE time, not a traced multiply, so the default
 # path compiles to byte-identical HLO -- the same discipline the extinction terms use with
 # their None sentinel.
-ARNETT_PREFACTOR = 1.0            # 1.0 = redback; 2.0 = Arnett 1982 / Villar+2017
+#
+# REDBACK 1.21 CHANGED THIS. redback 1.21.0 (commit ac49bf30, "Correct simple kilonova diffusion
+# normalization") dropped the 0.5 from `_kilonova_diffusion_luminosity`: its one-component
+# kilonova (and the Rosswog-heating kilonovae that share the kernel) now carries Arnett's 2/td^2,
+# i.e. it equals arnett_prefactor=2.0 here, to 4.5e-10 mag (lsst gri, 0.3-12 d, z = 0.051).
+# redback <= 1.20 is arnett_prefactor=1.0, to the same 4.5e-10 mag. The default below stays
+# 1.0 -- redback 1.20, the version this port was written against -- so installing redback 1.21
+# does not silently move every kilonova fit by 0.75 mag (bolometric; 0.64-1.73 mag in a band,
+# chromatic on the hot branch). `redback_arnett_prefactor()` names the value that reproduces
+# the INSTALLED redback, and the parity tests compare against that.
+ARNETT_PREFACTOR = 1.0            # 1.0 = redback <= 1.20; 2.0 = redback >= 1.21 = Arnett/Villar
+
+
+def redback_arnett_prefactor():
+    """The ``arnett_prefactor`` that reproduces the INSTALLED redback's kilonova diffusion kernel.
+
+    ``1.0`` for redback <= 1.20 (its kernel integrates to 1/2), ``2.0`` for redback >= 1.21
+    (commit ac49bf30 restored Arnett's factor of two), ``None`` when redback is not installed.
+
+    Read from redback's source without importing it, as
+    :func:`whisper_cbpf.models.redback_adapter.installed_redback_preset` does (an import costs
+    seconds and changes the process's warning filters). The marker is the 1.20 line
+    ``bolometric_luminosity[1:] = 0.5 * np.diff(time) * inverse_tdiff_squared``: present means
+    1.0; ``_kilonova_diffusion_luminosity`` present without it means 2.0; a redback older than
+    1.20, which has no such function, wrote the integral with the same 1/td^2 and means 1.0.
+    ``tests/test_kilonova_vs_redback.py`` checks this against redback's numbers.
+
+    Examples
+    --------
+    >>> redback_arnett_prefactor() in (None, 1.0, 2.0)
+    True
+    """
+    import re
+
+    from ..redback_adapter import redback_package_dir
+
+    pkg = redback_package_dir()
+    if pkg is None:
+        return None
+    try:
+        src = (pkg / "transient_models" / "kilonova_models.py").read_text()
+    except OSError:
+        return None
+    if "def _kilonova_diffusion_luminosity" not in src:
+        return 1.0
+    half = re.search(r"bolometric_luminosity\[1:\]\s*=\s*0\.5\s*\*\s*np\.diff\(time\)", src)
+    return 1.0 if half else 2.0
 
 # --- Barnes & Kasen thermalisation table -----------------------------------
 # Verbatim from redback/utils.py:1176-1186. Grid is (mass, velocity) = (5, 4).

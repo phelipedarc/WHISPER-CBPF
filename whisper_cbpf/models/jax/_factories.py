@@ -643,21 +643,6 @@ def kilonova_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_one_
     temperature_floor : float or None
         ``None`` (default) leaves it a FREE parameter, matching redback's default prior
         (``LogUniform(100, 6000)``). Pass a float to pin it.
-
-    Notes on the opacity prior -- READ BEFORE "FIXING" IT
-    ----------------------------------------------------
-    This model's default prior gives ``kappa`` the broad ``Uniform(1, 30)``, and that is CORRECT.
-    The two- and three-component models deliberately use *disjoint* opacity corridors (blue 0.1-1,
-    purple 1-5, red 5-30, after Villar+2017) because with identical per-component priors the
-    posterior is exactly symmetric under relabelling and the components can swap identities. A
-    single component has nothing to be distinguished *from*, so a narrowed corridor here would be an
-    arbitrary restriction, not a physical constraint.
-
-    One consequence worth knowing when you COMPARE models: on its own default prior this model
-    cannot reach the low-opacity blue regime, so a one-versus-two comparison in which only the
-    two-component side is allowed there is not like-for-like. Widen this model's ``kappa`` to span
-    both regimes *for that comparison* (see ``docs/MODEL_COMPARISON.md``). That is a property of
-    the comparison, not a defect in this prior.
     filter_set : FilterSet, dict or None
         The band integral. Default ``None``: Gauss-16 per band
         (:func:`whisper_cbpf.synphot.filter_set_for`; shipped for LSST ugrizy, ZTF gri and SDSS
@@ -669,11 +654,13 @@ def kilonova_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_one_
     default_system : str or None
         The survey bare letters in ``band_names`` are read in (default: the session's, LSST).
     arnett_prefactor : float
-        1.0 (default) reproduces redback, whose diffusion kernel integrates to 1/2 rather than 1
+        1.0 (default) reproduces redback <= 1.20, whose diffusion kernel integrates to 1/2 rather than 1
         -- a uniform 0.7526 mag too faint relative to the standard Arnett solution (measured:
         L/L_in -> 0.500055 at t = 100 t_diff, where it must -> 1). 2.0 selects Arnett 1982 /
-        Villar+2017. **The default is redback's, by project rule: parity with redback outweighs
-        the correction.** See kilonova.py's ARNETT_PREFACTOR block for the full measurement.
+        Villar+2017 -- and redback >= 1.21, which restored the factor (commit ac49bf30).
+        ``kilonova.redback_arnett_prefactor()`` names the value for the installed redback.
+        **The default is redback 1.20's, by project rule: parity with redback outweighs the
+        correction.** See kilonova.py's ARNETT_PREFACTOR block for the full measurement.
     time_grid : {"auto", "redback", None}
         ``"redback"`` solves the diffusion on redback 1.20's own time grid for these epochs
         (``kilonova.redback_time_grid``: 500 nodes, dense around the data) and interpolates the
@@ -691,6 +678,19 @@ def kilonova_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_one_
     -----
     A pre-merger epoch (``t <= t_exp``) is at ``mag_floor``, so an upper limit before the merger
     constrains a fitted ``t_exp``.
+
+    **The opacity prior -- read before "fixing" it.** This model's default prior gives ``kappa``
+    the broad ``Uniform(1, 30)``, and that is CORRECT. The two- and three-component models
+    deliberately use *disjoint* opacity corridors (blue 0.1-1, purple 1-5, red 5-30, after Villar+2017) because with identical per-component priors the
+    posterior is exactly symmetric under relabelling and the components can swap identities. A
+    single component has nothing to be distinguished *from*, so a narrowed corridor here would be an
+    arbitrary restriction, not a physical constraint.
+
+    One consequence worth knowing when you COMPARE models: on its own default prior this model
+    cannot reach the low-opacity blue regime, so a one-versus-two comparison in which only the
+    two-component side is allowed there is not like-for-like. Widen this model's ``kappa`` to span
+    both regimes *for that comparison* (see ``docs/MODEL_COMPARISON.md``). That is a property of
+    the comparison, not a defect in this prior.
 
     Examples
     --------
@@ -809,10 +809,12 @@ class _KilonovaMultiPredict(_PhotometricPredict):
     """
 
     def __init__(self, name, params, band_index, *, n_components, weights, norms, lam,
-                 redshift, dl_cm, t_exp_days, mag_floor, time_grid, free=(), host_ext=None):
+                 redshift, dl_cm, t_exp_days, mag_floor, time_grid, free=(), host_ext=None,
+                 arnett_prefactor=1.0):
         super().__init__(name, params, band_index)
         self.free = tuple(free)
         self.n_components = int(n_components)
+        self.arnett_prefactor = float(arnett_prefactor)
         self.time_grid = time_grid
         self.weights = np.asarray(weights)
         self.norms = np.asarray(norms)
@@ -833,7 +835,8 @@ class _KilonovaMultiPredict(_PhotometricPredict):
               else kn2.three_component_magnitude)
         return fn(times_s, bidx, jnp.asarray(self.weights), jnp.asarray(self.norms),
                   jnp.asarray(self.lam), self.redshift, self.dl_cm, *free,
-                  mag_floor=self.mag_floor, time_grid=grid)
+                  mag_floor=self.mag_floor, arnett_prefactor=self.arnett_prefactor,
+                  time_grid=grid)
 
     def _core_free(self, rel_days, bidx, *free):
         """Observer-frame days since ``t_exp_days`` -> AB magnitude, with a free ``t_exp`` and/or
@@ -850,7 +853,8 @@ class _KilonovaMultiPredict(_PhotometricPredict):
         return fn(t_src, bidx, jnp.asarray(self.weights), jnp.asarray(self.norms),
                   jnp.asarray(self.lam), c.redshift, c.dl_cm,
                   *[c.values[k] for k in self.params if k not in FREE_CONTEXT],
-                  mag_floor=self.mag_floor, time_grid=None, **self.host_ext)
+                  mag_floor=self.mag_floor, arnett_prefactor=self.arnett_prefactor,
+                  time_grid=None, **self.host_ext)
 
     def _magnitude(self, times, bidx, free):
         # JIT ONCE -- the two-component factory was the only photometric one that called its
@@ -908,7 +912,7 @@ def kilonova_two_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_
                        n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1,
                        law="f99", mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None,
                        time_grid="auto", band_aliases=None, default_system=None, free=None,
-                       redshift_prior=None):
+                       redshift_prior=None, arnett_prefactor=1.0):
     """Bind dataset context to the TWO-component JAX kilonova and return a whisper ``Model``.
 
     The two-component sibling of :func:`kilonova_model`, built the same way and for the same reason:
@@ -940,6 +944,10 @@ def kilonova_two_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_
 
     ``free`` and ``redshift_prior`` are :func:`kilonova_model`'s (fit ``t_exp`` and/or the
     redshift; ``prior=Prior({"t_exp": ...})`` keeps the default for the other parameters).
+
+    ``arnett_prefactor`` is :func:`kilonova_model`'s, applied to each component: 1.0 (default)
+    is redback <= 1.20, 2.0 is redback >= 1.21 (``kilonova.redback_arnett_prefactor()`` names
+    the installed one).
 
     ``Model.param_aliases`` maps the names onto redback's (``mej_blue`` -> ``mej_1`` ...
     ``kappa_red`` -> ``kappa_2``), the names ``two_component_kilonova`` and the redback adapter
@@ -981,7 +989,7 @@ def kilonova_two_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_
         name, params, _BandIndex(band_names, "kilonova_two_model(band_names=[...])", band_aliases),
         n_components=2, weights=weights, norms=norms, lam=lam, redshift=redshift, dl_cm=dl_cm,
         t_exp_days=t_exp_days, mag_floor=mag_floor, time_grid=time_grid, free=free,
-        host_ext=host_ext)
+        host_ext=host_ext, arnett_prefactor=arnett_prefactor)
     predict, predict_jax = ctx.predict, _PredictJax(ctx)
     # the redback spelling of each name, in the same positional order
     aliases = dict(zip(phys, kn2.PARAMETERS))
@@ -1033,7 +1041,7 @@ def kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name="kilonov
                          n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1,
                          law="f99", mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None,
                          time_grid="auto", band_aliases=None, default_system=None, free=None,
-                         redshift_prior=None):
+                         redshift_prior=None, arnett_prefactor=1.0):
     """Bind dataset context to the THREE-component JAX kilonova and return a whisper ``Model``.
 
     Villar+2017's blue + purple + red decomposition. The physics is unchanged from two components --
@@ -1048,6 +1056,9 @@ def kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name="kilonov
     ``kappa_blue`` U(0.1, 1.0), ``kappa_purple`` U(1, 5), ``kappa_red`` U(5, 30), bracketing
     Villar+2017's fixed 0.5 / 3 / 10 cm^2 g^-1 -- so the components cannot be relabelled and the
     posterior has no mirror modes to average over.
+
+    ``arnett_prefactor`` is :func:`kilonova_model`'s, applied to each component (1.0 = redback
+    <= 1.20, the default; 2.0 = redback >= 1.21).
 
     ``sigma``, Villar's white-noise term, is NOT a model parameter: it belongs to the likelihood.
     Fit it with ``likelihood="scatter"`` (see :class:`GaussianLikelihoodWithScatter`) rather than by
@@ -1067,9 +1078,11 @@ def kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name="kilonov
         The bands the model will be evaluated in.
     redshift, dl_cm : float, optional
         Known redshift and luminosity distance [cm]; leave them out with ``free=["redshift"]``.
-    name, n_wave, ebv_mw, ebv_host, r_v_mw, r_v_host, law, mag_floor, t_exp_days, filter_set,
-    prior, time_grid, band_aliases, default_system, free, redshift_prior
-        As :func:`kilonova_model`.
+    **options
+        ``name``, ``n_wave``, ``ebv_mw``, ``ebv_host``, ``r_v_mw``, ``r_v_host``, ``law``,
+        ``mag_floor``, ``t_exp_days``, ``filter_set``, ``prior``, ``time_grid``,
+        ``band_aliases``, ``default_system``, ``free``, ``redshift_prior`` and
+        ``arnett_prefactor``: as :func:`kilonova_model`.
 
     Returns
     -------
@@ -1105,7 +1118,7 @@ def kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name="kilonov
         _BandIndex(band_names, "kilonova_three_model(band_names=[...])", band_aliases),
         n_components=3, weights=weights, norms=norms, lam=lam, redshift=redshift, dl_cm=dl_cm,
         t_exp_days=t_exp_days, mag_floor=mag_floor, time_grid=time_grid, free=free,
-        host_ext=host_ext)
+        host_ext=host_ext, arnett_prefactor=arnett_prefactor)
     predict, predict_jax = ctx.predict, _PredictJax(ctx)
 
     if free:
