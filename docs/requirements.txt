@@ -1,0 +1,6 @@
+# Packages that build the documentation (Read the Docs installs these, then the package itself).
+sphinx>=7.3,<9
+furo>=2024.8.6
+myst-nb>=1.1
+sphinx-copybutton>=0.5.2
+sphinx-design>=0.6

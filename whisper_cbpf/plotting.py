@@ -97,12 +97,20 @@ def _styled(fn):
     def wrapper(*args, **kwargs):
         import contextlib
         _safe_usetex()
-        with matplotlib.rc_context(PLOT_STYLE), contextlib.ExitStack() as stack:
-            _SCALE_STACK.append(stack)
-            try:
-                return fn(*args, **kwargs)
-            finally:
-                _SCALE_STACK.pop()
+        interactive = matplotlib.is_interactive()
+        try:
+            with matplotlib.rc_context(PLOT_STYLE), contextlib.ExitStack() as stack:
+                _SCALE_STACK.append(stack)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _SCALE_STACK.pop()
+                    interactive = matplotlib.is_interactive()
+        finally:
+            # rc_context restores every setting it saw on entry, "interactive" included. A
+            # backend loaded by the first figure (Jupyter's inline one) switches interactive
+            # mode on; undoing that would stop every later figure from displaying.
+            matplotlib.interactive(interactive)
     return wrapper
 
 
@@ -150,10 +158,15 @@ def _safe_usetex():
 
 
 #: Band colour by effective wavelength [Angstrom]: UV violet, u blue, g green, V gold, r orange,
-#: i red, z dark red (interpolated between these knots, clipped outside). Dark enough to read on
-#: white, so no band is a pale yellow line, and the same band keeps its colour in every figure.
+#: i red, z plum, then the near infrared: J ochre, H brown, K near-black (interpolated between
+#: these knots, clipped outside). Dark enough to read on white, so no band is a pale yellow line,
+#: and the same band keeps its colour in every figure. Neighbours from i to Ks stay apart for
+#: colour-blind readers (adjacent OKLab Delta E >= 13).
 _BAND_KNOTS = [(2000.0, "#4b2a91"), (3600.0, "#2a78d6"), (4400.0, "#0f9a9a"), (4800.0, "#2e8b2e"),
-               (5500.0, "#c49000"), (6250.0, "#eb6834"), (7600.0, "#c62828"), (9000.0, "#6d1a1a")]
+               (5500.0, "#c49000"), (6250.0, "#eb6834"), (7600.0, "#c62828"), (9000.0, "#7a2a7a"),
+               (12500.0, "#b07a2a"), (16500.0, "#6b5444"), (22000.0, "#1f1f1f")]
+#: Width [Angstrom] that the close-band spreading in :func:`_band_colors` is measured against.
+_SPREAD_SCALE = 7000.0
 
 
 #: Approximate effective wavelengths [Angstrom] by filter letter, for ordering bands that are not
@@ -212,16 +225,17 @@ def _band_colors(bands):
     ordered = _band_order(bands)
     lo, hi = _BAND_KNOTS[0][0], _BAND_KNOTS[-1][0]
     cmap = LinearSegmentedColormap.from_list(
-        "whisper_bands", [((w - lo) / (hi - lo), c) for w, c in _BAND_KNOTS])
+        "whisper_bands", [((w - lo) / (hi - lo), c) for w, c in _BAND_KNOTS], N=2048)
     lam = {b: _band_wavelength(b) for b in ordered}
     known = [b for b in ordered if np.isfinite(lam[b])]
     unknown = [b for b in ordered if not np.isfinite(lam[b])]
     pos = {b: float(np.clip((lam[b] - lo) / (hi - lo), 0.0, 1.0)) for b in known}
     if len(known) > 1 and min(lam[y] - lam[x] for x, y in zip(known[:-1], known[1:])) < 250.0:
         a, z = pos[known[0]], pos[known[-1]]
-        if z - a < 0.15 * (len(known) - 1):          # too narrow to tell them apart: widen it
+        k = _SPREAD_SCALE / (hi - lo)                 # the steps below are fractions of 7000 A
+        if z - a < 0.15 * k * (len(known) - 1):      # too narrow to tell them apart: widen it
             mid = 0.5 * (a + z)
-            half = min(0.5, 0.075 * (len(known) - 1))
+            half = min(0.5 * k, 0.075 * k * (len(known) - 1))
             a, z = max(0.0, mid - half), min(1.0, mid + half)
         pos = {b: a + (z - a) * i / (len(known) - 1) for i, b in enumerate(known)}
     out = {b: cmap(pos[b]) for b in known}
@@ -361,6 +375,13 @@ PARAM_TEX = {
     "peak_time": (r"t_{\rm peak}", r"\mathrm{d}"),
     "alpha": (r"\alpha", None),
     "beta": (r"\beta", None),
+    "tau": (r"\tau", r"\mathrm{d}"),
+    "tau_rise": (r"\tau_{\rm rise}", r"\mathrm{d}"),
+    "tau_fall": (r"\tau_{\rm fall}", r"\mathrm{d}"),
+    "tau_decay": (r"\tau_{\rm decay}", r"\mathrm{d}"),
+    "sigma_rise": (r"\sigma_{\rm rise}", r"\mathrm{d}"),
+    "rise_time": (r"t_{\rm rise}", r"\mathrm{d}"),
+    "decay_time": (r"t_{\rm decay}", r"\mathrm{d}"),
 }
 
 
@@ -1482,7 +1503,10 @@ def _posterior_to_frame(p, parameters):
     import pandas as pd
 
     if hasattr(p, "samples") and hasattr(p, "sampler"):        # SamplerResult
-        return p.samples, str(p.sampler)
+        # only the model's parameters: not bookkeeping columns such as ABC's acceptance
+        # ``distance`` or a sampler's ``log_likelihood``
+        names = [c for c in (getattr(p, "parameters", None) or []) if c in p.samples.columns]
+        return (p.samples[names] if names else p.samples), str(p.sampler)
     if isinstance(p, pd.DataFrame):
         return p, None
     if isinstance(p, dict):
@@ -2471,8 +2495,8 @@ def plot_widths(result, prior=None, *, ax=None):
     >>> res = wp.fit(lc, "flare", sampler="abc", n_simulations=2000, quantile=0.05, seed=0)
     >>> from whisper_cbpf.plotting import plot_widths
     >>> ax = plot_widths(res)
-    >>> [tick.get_text() for tick in ax.get_yticklabels()]
-    ['amplitude', 'rise_time', 'decay_time']
+    >>> len(ax.get_yticklabels())          # amplitude, t_rise [d], t_decay [d]
+    3
     """
     _safe_usetex()
     prior = _fit_prior(result, prior)

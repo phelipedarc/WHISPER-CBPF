@@ -13,6 +13,11 @@ graft examples
 prune tests/t3_inference/sbc_results
 prune tests/t3_inference/injection_results
 prune tests/t3_inference/figures
+# The documentation site's build output and its site-only material (rendered figures, executed
+# tutorial notebooks): the Markdown pages the tests read stay in, these ~50 MB do not.
+prune docs/_build
+prune docs/_static/figures
+prune docs/tutorials
 # sbi's training logs, written next to whatever ran an SNPE fit (git-ignored too).
 prune */sbi-logs
 global-exclude *.py[cod] *.log filters_*.npz

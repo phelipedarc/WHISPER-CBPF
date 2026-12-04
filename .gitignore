@@ -38,3 +38,6 @@ analysis_170826/
 
 # Working notes on bugs found while writing the tutorials. Local only.
 bugs.md
+
+# documentation build output
+docs/_build/

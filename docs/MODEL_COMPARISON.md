@@ -80,7 +80,7 @@ Beyond the five families used above, `wp.compare` binds these by name: `"csm_int
   ejecta have a velocity profile (`beta`) and are heated shell by shell, where the one-component
   model is one zone.
 - `general_magnetar_driven` integrates an ODE: it needs float64, and uses `diffrax` when it is
-  installed (`pip install "whisper-cbpf[ode]"`), a built-in fixed-step solver otherwise.
+  installed (`pip install "whisper-cbpf[ode] @ git+https://github.com/phelipedarc/WHISPER-CBPF.git"`), a built-in fixed-step solver otherwise.
 - The phenomenological shapes (`bazin_sne`, `villar_sne`, ...) have one amplitude per band. Build one
   for your bands with `wp.phenomenological_model("bazin_sne", ["ztfg", "ztfr"], prior=...)` (the
   default amplitude prior is a placeholder) and pass the `Model` to `wp.compare` or `wp.fit`;

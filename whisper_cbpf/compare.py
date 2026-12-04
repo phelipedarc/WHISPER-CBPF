@@ -74,6 +74,11 @@ CPU_FAMILIES = {"tide": ("whisper_cbpf.models.tide", "tide_model")}
 AUTO_SAMPLER = "nested"
 #: Version of the layout :meth:`Comparison.save` writes.
 FORMAT_VERSION = 1
+#: ``(low, high)`` of the ``LogUniform`` prior :func:`compare` gives a likelihood's free scatter
+#: (``sigma`` of ``likelihood="gaussian_scatter"``) when ``prior=`` gives none. In the units of the
+#: fit space: magnitudes in magnitude space, the light curve's flux unit (Jy for flux densities) in
+#: flux space.
+DEFAULT_SCATTER_PRIOR = (1e-3, 2.0)
 
 
 # ================================================================================== the entry point
@@ -143,6 +148,20 @@ def compare(lc, models, sampler="auto", *, likelihood_max_opt=True, cache_dir=No
         family the ``t_exp`` prior needs a finite lower bound (a Uniform or a TruncatedNormal),
         since its diffusion epochs are sized from the earliest explosion it allows. For a Model
         or a registered name it is the prior the fit gets.
+
+        The likelihood's own parameter, the free scatter ``sigma`` of
+        ``likelihood="gaussian_scatter"`` (its ``scatter_param``), is not a model parameter: it is
+        kept and added to every model's prior, whether the models are named or given as Model
+        objects. Give it in a Prior for every model (``Prior({"sigma": LogUniform(1e-3, 2.0)})``,
+        which may hold nothing else: each model then keeps its default prior), as a distribution
+        in the dict (``{"sigma": LogUniform(1e-3, 2.0)}``, for every model, beside any
+        ``{model: Prior}`` entries), or inside one model's Prior (that model only). When none is
+        given, ``compare`` uses ``LogUniform(*DEFAULT_SCATTER_PRIOR)`` = ``LogUniform(1e-3, 2.0)``
+        in the units of the fit space (magnitudes, or the light curve's flux unit, Jy for flux
+        densities, in flux space), warns, and lists it among the comparison's caveats
+        (``.problems``). ``sigma`` is a free parameter of every fit, so it counts in each model's
+        ``n_params`` (the ``k`` of AIC and BIC). The priors used are in
+        ``.settings["likelihood_priors"]``.
     seed : int, default 0
         Seed of every fit, maximum-likelihood optimisation and evidence run.
     parallel : bool, default False
@@ -177,7 +196,8 @@ def compare(lc, models, sampler="auto", *, likelihood_max_opt=True, cache_dir=No
     ABC_time_prior_kwargs : dict, optional
         The ABC budget, as in :func:`whisper_cbpf.fit` (``seed`` defaults to ``seed``).
     **fit_kwargs
-        Passed to the fits (``nlive=``, ``dlogz=``, ``nwalkers=``, ``nsteps=``, ``space=``, ...).
+        Passed to the fits (``nlive=``, ``dlogz=``, ``nwalkers=``, ``nsteps=``, ``space=``,
+        ``likelihood=``, ...).
         With one sampler for every model, each setting must be one that sampler takes; with
         several, each fit gets the settings its sampler takes, and a setting none of them takes
         is an error.
@@ -198,9 +218,11 @@ def compare(lc, models, sampler="auto", *, likelihood_max_opt=True, cache_dir=No
         An unknown model name, a repeated model, a ``prior`` or ``sampler`` dict naming a model not
         compared, an ``evidence_check``, ``sampler`` or ``parallel`` value out of range, ``gpus``
         or ``cpu_cores`` without ``parallel=True``, or a light curve with no detection; with
-        ``ABC_time_prior=True``, a ``t_exp`` prior in ``prior=``.
+        ``ABC_time_prior=True``, a ``t_exp`` prior in ``prior=``; a ``prior=`` Prior holding only
+        ``sigma`` when the likelihood fits no scatter.
     TypeError
-        A setting in ``**fit_kwargs`` that the sampler does not take (before any fit runs).
+        A setting in ``**fit_kwargs`` that the sampler does not take (before any fit runs), or a
+        top-level ``prior=`` entry for the likelihood's ``sigma`` that is not one distribution.
     Exception
         When every fit fails, the first fit's error is raised (there is nothing to compare). A
         single failed fit leaves that model out, with the error as its reason.
@@ -286,7 +308,9 @@ def compare(lc, models, sampler="auto", *, likelihood_max_opt=True, cache_dir=No
     labels_in = list(models)
     if not labels_in:
         raise ValueError("models is empty: name at least one model to fit.")
-    priors = _priors_by_label(prior, labels_in)
+    lik_params = _likelihood_params(fit_kwargs)
+    model_prior, lik_priors = _split_likelihood_prior(prior, labels_in, lik_params)
+    priors = _priors_by_label(model_prior, labels_in)
     entries = _resolve_models(lc, labels_in, priors)
     abc_on = _abc_flag(ABC_time_prior, ABC_time_prior_kwargs)
     if abc_on:
@@ -301,6 +325,8 @@ def compare(lc, models, sampler="auto", *, likelihood_max_opt=True, cache_dir=No
     try:
         if abc_on:
             _abc_time_priors(lc, entries, ABC_time_prior_kwargs, seed)
+        lik_notes, lik_record = _add_likelihood_priors(lc, entries, lik_params, lik_priors,
+                                                       fit_kwargs)
         specs = [(lab, e["model"], samplers[lab],
                   _fit_call(e["prior"], samplers[lab], n_jobs, seed, fit_kwargs))
                  for lab, e in entries.items()]
@@ -328,13 +354,16 @@ def compare(lc, models, sampler="auto", *, likelihood_max_opt=True, cache_dir=No
             "evidence_check": evidence_check,
             "seed": int(seed), "n_jobs": n_jobs, "cache_dir": None if cache_dir is None else
             str(cache_dir), "fit_kwargs": {k: _plain(v) for k, v in sorted(fit_kwargs.items())}}
+        if lik_record:
+            settings["likelihood_priors"] = lik_record
         if abc_on:
             settings.update(ABC_time_prior=True,
                             ABC_time_prior_kwargs=_plain(dict(ABC_time_prior_kwargs or {})))
         if parallel:
             settings.update(parallel=True, gpus=_plain(gpus), cpu_cores=_plain(cpu_cores),
                             jobs=par["jobs"])
-        return _build(records, ranking, check, lc, likelihood_max_opt, settings)
+        return _build(records, ranking, check, lc, likelihood_max_opt, settings,
+                      notes=lik_notes)
     finally:
         ZERO_FLUX_WARNED.reset(token)
 
@@ -361,6 +390,130 @@ def _priors_by_label(prior, labels):
         return {k: v for k, v in prior.items() if v is not None}
     raise TypeError(f"prior= must be a Prior (for every model) or a dict {{model: Prior}}; got "
                     f"{type(prior).__name__}.")
+
+
+def _likelihood_params(fit_kwargs):
+    """The parameters the likelihood itself fits (not the model): the free scatter of
+    :class:`~whisper_cbpf.GaussianLikelihoodWithScatter` (``likelihood="gaussian_scatter"``, its
+    aliases, a registered subclass, or a built one), named by ``scatter_param`` (default
+    ``"sigma"``); also the ``scatter_param=`` of the ABC samplers. Empty for every other likelihood
+    (``mixture`` has a fixed inlier fraction, not a fitted one)."""
+    from .likelihood import GaussianLikelihoodWithScatter
+    from .likelihood._numpy import _LIKELIHOODS
+
+    lik = fit_kwargs.get("likelihood")
+    given = fit_kwargs.get("scatter_param")
+    if isinstance(lik, str):
+        cls = _LIKELIHOODS.get(lik.lower())
+        if isinstance(cls, type) and issubclass(cls, GaussianLikelihoodWithScatter):
+            return [str(given or "sigma")]
+    elif lik is not None and getattr(lik, "scatter_param", None):
+        return [str(lik.scatter_param)]
+    return [str(given)] if given else []
+
+
+def _is_distribution(v):
+    from .priors import Prior
+
+    return not isinstance(v, Prior) and hasattr(v, "log_prob") and hasattr(v, "sample")
+
+
+def _split_likelihood_prior(prior, labels, lik_params):
+    """``(prior= without the likelihood's parameters, {label: {parameter: distribution}})``.
+
+    The likelihood's own parameters (``lik_params``, e.g. ``sigma``) belong to every model's fit,
+    so they are taken out of ``prior=`` here, before the models' priors are cut to the models'
+    parameters, and added back to each model's prior by :func:`_add_likelihood_priors`. They may
+    come in a :class:`~whisper_cbpf.Prior` for every model, as top-level distributions of the
+    dict (``{"sigma": LogUniform(...)}``, for every model), or inside a model's own Prior of the
+    dict (that model only; it wins over a top-level one).
+    """
+    from .priors import Prior
+
+    names = [_label(m) for m in labels]
+    if not lik_params and isinstance(prior, Prior) and list(prior.distributions) == ["sigma"]:
+        raise ValueError("prior= holds only 'sigma', the free scatter of "
+                         "likelihood='gaussian_scatter', but the likelihood of these fits has no "
+                         "such parameter. Pass likelihood='gaussian_scatter', or leave sigma out.")
+    if not lik_params or prior is None:
+        return prior, {}
+
+    def split(p):
+        own = {k: v for k, v in p.distributions.items() if k in lik_params}
+        rest = {k: v for k, v in p.distributions.items() if k not in lik_params}
+        return (Prior(rest) if rest else None), own
+
+    if isinstance(prior, Prior):
+        rest, own = split(prior)
+        return rest, {nm: dict(own) for nm in names}
+    if not isinstance(prior, dict):
+        return prior, {}                    # _priors_by_label says what is wrong with it
+    shared, models = {}, {}
+    for k, v in prior.items():
+        if k in lik_params and k not in names:
+            if not _is_distribution(v):
+                raise TypeError(f"prior={{{k!r}: ...}} is the prior of the likelihood's own "
+                                f"parameter {k!r}, for every model: give one distribution, e.g. "
+                                f"wp.LogUniform(1e-3, 2.0); got {type(v).__name__}.")
+            shared[k] = v
+        else:
+            models[k] = v
+    out = {nm: dict(shared) for nm in names}
+    for k, v in list(models.items()):
+        if isinstance(v, Prior) and k in out:
+            models[k], own = split(v)
+            out[k].update(own)
+    return models, out
+
+
+def _add_likelihood_priors(lc, entries, lik_params, lik_priors, fit_kwargs):
+    """Add the likelihood's own parameters (``sigma``) to every model's prior (``entry["prior"]``,
+    what its fit, its likelihood maximum and the evidence check use).
+
+    A model without a prior given gets its default prior, with the explosion-time window the fit
+    would have cut it to, plus these parameters. A parameter ``prior=`` did not give gets
+    ``LogUniform(*DEFAULT_SCATTER_PRIOR)`` in the units of the fit space, with a warning and a
+    caveat. Returns ``(caveats, {label: {parameter: repr}})``."""
+    from .priors import LogUniform, Prior
+    from .samplers.base import _has_t_exp, _t_exp_prior
+
+    if not lik_params:
+        return [], {}
+    defaulted, record = [], {}
+    for lab, e in entries.items():
+        own = dict(lik_priors.get(lab, {}))
+        for p in lik_params:
+            if p not in own:
+                own[p] = LogUniform(*DEFAULT_SCATTER_PRIOR, name=p)
+                defaulted.append(lab)
+        model = e["model"]
+        base = e["prior"] if e["prior"] is not None else getattr(model, "default_prior", None)
+        dists = dict(base.distributions) if base is not None else {}
+        if e["prior"] is None and base is not None and _has_t_exp(model):
+            dists["t_exp"], _ = _t_exp_prior(lc, model, base, None)
+        dists.update(own)
+        e["prior"] = Prior(dists)
+        record[lab] = {p: repr(own[p]) for p in lik_params}
+    if not defaulted:
+        return [], record
+    from .likelihood import resolve_space
+
+    space = resolve_space(lc, fit_kwargs.get("space", "auto"))
+    names = ", ".join(repr(p) for p in lik_params)
+    unit = "mag" if space == "magnitude" else "in the light curve's flux unit"
+    note = (f"likelihood={fit_kwargs.get('likelihood', 'scatter')!r} fits a free scatter "
+            f"{names}, and prior= gave none for {sorted(set(defaulted))}: compare used "
+            f"LogUniform{DEFAULT_SCATTER_PRIOR} ({unit}, the fit being in {space} space)")
+    if space != "magnitude" and lc.flux is not None:
+        ul = np.zeros(len(lc), bool) if lc.upper_limit is None else np.asarray(lc.upper_limit, bool)
+        f = np.abs(np.asarray(lc.flux, float)[~ul])
+        f = f[np.isfinite(f)]
+        if f.size:
+            note += f"; the detected fluxes have median {np.median(f):.3g}"
+    note += (f". Pass prior={{{lik_params[0]!r}: wp.LogUniform(low, high)}} on the scale of your "
+             f"data to choose it.")
+    warnings.warn("compare: " + note, stacklevel=3)
+    return [note], record
 
 
 def _abc_flag(flag, kwargs):
@@ -1045,12 +1198,12 @@ def _prior_volume_note(check, rows):
 
 
 # ===================================================================================== the result
-def _build(records, ranking, check, lc, optimised, settings):
+def _build(records, ranking, check, lc, optimised, settings, notes=()):
     order = ranking["order"]
     rows_by = {r["label"]: r for r in (_rank_row(rec) for rec in records.values())}
     labels = order + [lab for lab in records if lab not in order]
     grade = dict(ranking["grade"])
-    problems = []
+    problems = list(notes)
     if check["ran"] and check["agrees"] is False and ranking["criterion"] == "BIC":
         a, b = check["models"]
         grade[a] = "inconclusive"

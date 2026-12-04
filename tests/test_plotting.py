@@ -903,3 +903,94 @@ def test_corner_table_gives_each_posteriors_max_likelihood_draw():
     assert cells[(1, 1)] == _fmt_plain(best["a"])               # row "a", column "B"
     assert cells[(0, 0)] == "A" and cells[(0, 1)] == "B"
     plt.close("all")
+
+
+def test_styled_keeps_interactive_mode_set_inside_a_plot():
+    """A backend loaded by the first figure (Jupyter's inline one) switches interactive mode on.
+    The style context must not undo that on exit, or no later figure displays in a notebook."""
+    import matplotlib
+
+    from whisper_cbpf.plotting import _styled
+
+    @_styled
+    def first_plot():
+        matplotlib.interactive(True)          # what loading the inline backend does
+        return matplotlib.rcParams["font.family"]
+
+    was = matplotlib.is_interactive()
+    family_before = list(matplotlib.rcParams["font.family"])
+    try:
+        matplotlib.interactive(False)
+        first_plot()
+        assert matplotlib.is_interactive()
+        assert list(matplotlib.rcParams["font.family"]) == family_before   # style stays local
+    finally:
+        matplotlib.interactive(was)
+
+
+def test_near_infrared_bands_get_their_own_colours():
+    """z, J, H and Ks used to clip to one dark red (the scale stopped at 9000 A); each now has its
+    own colour, and neighbours from i to Ks stay apart in OKLab."""
+    import matplotlib.colors as mc
+
+    from whisper_cbpf.plotting import _band_colors
+
+    bands = ["i", "z", "J", "H", "Ks"]
+    hexes = [mc.to_hex(_band_colors(["u", "g", "r", *bands])[b]) for b in bands]
+    assert len(set(hexes)) == len(hexes)
+
+    def oklab(h):
+        rgb = np.array(mc.to_rgb(h))
+        lin = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        lms = np.array([[0.4122214708, 0.5363325363, 0.0514459929],
+                        [0.2119034982, 0.6806995451, 0.1073969566],
+                        [0.0883024619, 0.2817188376, 0.6299787005]]) @ lin
+        m = np.array([[0.2104542553, 0.7936177850, -0.0040720468],
+                      [1.9779984951, -2.4285922050, 0.4505937099],
+                      [0.0259040371, 0.7827717662, -0.8086757660]])
+        return m @ np.cbrt(lms)
+
+    for a, b in zip(hexes[:-1], hexes[1:]):
+        assert 100 * np.linalg.norm(oklab(a) - oklab(b)) >= 15.0
+
+
+def test_optical_band_colours_unchanged_by_the_infrared_knots():
+    """Extending the colour scale to 22000 A leaves the optical colours where they were."""
+    import matplotlib.colors as mc
+
+    from whisper_cbpf.plotting import _band_colors
+
+    before = {   # main before the change, per band set (close bands are spread over the set)
+        ("ztfg", "ztfr", "ztfi"): {"ztfg": "#2c8c35", "ztfr": "#e76133"},
+        ("sdssg", "ztfg", "ztfr", "sdssr"): {"sdssg": "#1e87bc", "ztfg": "#5d8d20",
+                                             "ztfr": "#d43f2c", "sdssr": "#e17227"},
+        ("bessellux", "bessellb", "bessellv", "bessellr"): {"bessellb": "#0f9a9b",
+                                                             "bessellv": "#c58f01",
+                                                             "bessellr": "#e96533"},
+        ("uvot::w2", "uvot::m2", "uvot::w1", "uvot::u", "uvot::b", "uvot::v"): {
+            "uvot::m2": "#3955b7", "uvot::w1": "#257fca", "uvot::b": "#c58f01"}}
+    for s, want in before.items():
+        got = _band_colors(list(s))
+        for b, h in want.items():
+            assert np.abs(np.subtract(mc.to_rgb(got[b]), mc.to_rgb(h))).max() < 6 / 255, b
+
+
+def test_corner_of_one_result_plots_only_its_parameters():
+    """A single ABC result also carries its acceptance ``distance``; that is not a parameter."""
+    import pandas as pd
+
+    from whisper_cbpf.plotting import plot_corner
+    from whisper_cbpf.samplers.base import SamplerResult
+
+    rng = np.random.default_rng(1)
+    samples = pd.DataFrame({"tau": rng.uniform(1, 3, 500), "beta": rng.uniform(0.5, 2, 500),
+                            "distance": rng.uniform(0, 1e-5, 500)})
+    res = SamplerResult(sampler="abc", model="hand", parameters=["tau", "beta"], samples=samples,
+                        summary={}, best_params={"tau": 2.0, "beta": 1.0}, n_data=10, n_params=2,
+                        runtime_s=0.0)
+    axes = plot_corner([res], log_params=None)
+    fig = np.ravel(axes)[0].figure
+    labels = {ax.get_xlabel() for ax in fig.axes} | {ax.get_ylabel() for ax in fig.axes}
+    assert not any("distance" in lab for lab in labels)
+    assert r"$\tau\ [\mathrm{d}]$" in labels
+    plt.close("all")

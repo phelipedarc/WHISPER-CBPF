@@ -86,6 +86,8 @@ names with `from whisper_cbpf.likelihood_max_opt import STD_SPAN`.
 `load_lightcurve(path, *, survey=None, limits=None, name=None, redshift=None, luminosity_distance=None, data_mode=None, flux_unit=None, magnitude_unit=None, column_map=None, band_aliases=None, band_lookup=None, normalize=True, default_band=None, quality_cuts=True, drop_nonfinite=True, flag_filters=None, time_min=None, time_max=None, bands=None, min_snr=None, explosion_date=None, delimiter=None, resolve_band_info=True, svo_fallback=True)` → `LightCurve`
 (`io.loader`, `io.surveys`)
 
+A path ending in `.ecsv` (or starting `# %ECSV`, as `lc.write(path, format="ascii.ecsv")` writes) is read with astropy's ECSV reader (as `LightCurve.read(path, format="ascii.ecsv")`; a `Time` column as MJD); its header fills `name`, `redshift`, `luminosity_distance` and `data_mode` when they are not passed, and the other arguments (`bands`, `time_min`/`time_max`, `min_snr`, `explosion_date`, ...) apply as to any table.
+
 With `survey="ztf"` or `"lsst"` it reads alert photometry in the brokers' own fields and returns a
 magnitude-mode `LightCurve`, sorted by time. The input `path` can be:
 - a path (`.csv`, or `.json` with `survey=`), an open file, a DataFrame, one record, or a list of records;
@@ -539,6 +541,8 @@ report.passed, report.reasons
 `compare(lc, models, sampler="auto", *, likelihood_max_opt=True, cache_dir=None,
 evidence_check="auto", n_jobs=None, prior=None, seed=0, parallel=False, gpus="auto",
 cpu_cores=None, ABC_time_prior=False, ABC_time_prior_kwargs=None, **fit_kwargs)` → `Comparison`
+
+With `likelihood="gaussian_scatter"` the scatter `sigma` is added to every model's prior, named models included: give it as `prior={"sigma": wp.LogUniform(1e-3, 2.0)}` (beside any `{model: Prior}` entries) or in a Prior for every model; without one, `compare` uses `LogUniform(1e-3, 2.0)` in the fit space's units, warns, and lists it among the caveats. `sigma` counts in `n_params`.
 
 Fits several models to one light curve with the same settings, finds each fit's likelihood peak
 (`wp.likelihood_max_opt`, so AIC and BIC come from the peak), attaches each fit's convergence
@@ -1907,7 +1911,7 @@ print(res, res.best_params)
 
 ## 10. The JAX/GPU half
 
-Everything below needs the `[gpu]` extra (`pip install "whisper-cbpf[gpu]"`) **and** the
+Everything below needs the `[gpu]` extra (`pip install "whisper-cbpf[gpu] @ git+https://github.com/phelipedarc/WHISPER-CBPF.git"`) **and** the
 environment bootstrap sourced before Python starts. Signatures and summaries below are
 produced by introspecting the installed package, not transcribed.
 
