@@ -76,8 +76,9 @@ def test_plot_corner_overlays_and_legend():
     fig = np.ravel(axes)[0].figure
     assert axes.shape == (3, 3)
     assert (axes[2, 0].get_xlabel(), axes[2, 0].get_ylabel()) == ("a", "c")   # row-major, like corner
-    assert len(fig.get_axes()) == 9          # 3x3 corner
-    assert fig.legends                        # legend mapping colour -> label
+    assert len(fig.get_axes()) == 10         # 3x3 corner + the key (legend and table) beside it
+    key = fig.get_axes()[-1]
+    assert [t.get_text() for t in key.get_legend().get_texts()] == ["x", "y", "z"]
     plt.close(fig)
 
 
@@ -397,7 +398,7 @@ def test_plot_models_draws_every_model_with_residuals_that_are_data_minus_median
     axes = plot_models({"a": res, "b": res}, lc)
     assert axes.shape == (2, 2)
     assert [ax.get_title() for ax in axes[0]] == ["g", "r"]
-    assert axes[1, 0].get_ylabel() == "data - model [mag]"
+    assert axes[1, 0].get_ylabel() == "residual [mag]"
     assert all(ax.yaxis_inverted() for ax in axes[0])
     labels = axes[0, 0].get_legend_handles_labels()[1]
     assert {"a", "b", "data"} <= set(labels)
@@ -482,10 +483,11 @@ def test_plot_model_comparison_ranks_and_follows_the_weights():
     table = _table()
     table.attrs["criterion"] = "BIC"
     ax = plot_model_comparison(table)
-    assert [t.get_text() for t in ax.get_yticklabels()] == ["arnett", "magnetar", "csm"]
-    assert [round(p.get_width(), 2) for p in ax.patches] == [0.83, 0.17]
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["arnett", "magnetar", "csm"]
+    assert [round(p.get_height(), 2) for p in ax.patches] == [0.83, 0.17]   # vertical bars
+    assert ax.get_ylabel().startswith("BIC weight")
     texts = [t.get_text() for t in ax.texts]
-    assert "delta 3.1  positive" in texts and "left out: k >= n" in texts
+    assert "$\\Delta$BIC = 3.1\npositive" in texts and "left out: k >= n" in texts
     assert ax.get_title().startswith("Ranking by BIC")
     plt.close(ax.figure)
     # the winner's grade is its preference over the runner-up, not a grade of a gap to itself
@@ -493,7 +495,7 @@ def test_plot_model_comparison_ranks_and_follows_the_weights():
     won.attrs.update(criterion="BIC", winner="arnett")
     ax = plot_model_comparison(won)
     texts = [t.get_text() for t in ax.texts]
-    assert "best  positive over the next" in texts and "delta 0.0  positive" not in texts
+    assert "best\npositive over the next" in texts and "$\\Delta$BIC = 0.0\npositive" not in texts
     plt.close(ax.figure)
     earlier = table.assign(weight=[0.4, 0.6, np.nan], delta=[0.8, 0.0, np.nan])
     a, b = plot_model_comparison(table, history={"+3 d": earlier, "+6 d": table})
@@ -598,7 +600,7 @@ def test_plot_ppc_shades_68_and_95_by_default():
     lc, res = _ppc_setup()
     axes = plot_ppc(res, lc, bands=["g"])
     assert len(_fills(axes[0, 0])) == 2
-    assert "68 % and 95 % bands" in axes[0, 0].get_legend().get_title().get_text()
+    assert {"68 %", "95 %"} <= set(_key_texts(np.ravel(axes)[0].figure))
     plt.close(np.ravel(axes)[0].figure)
     axes = plot_ppc(res, lc, bands=["g"], intervals=(95,))
     assert len(_fills(axes[0, 0])) == 1
@@ -640,3 +642,264 @@ def test_the_plot_kit_docstring_examples_run():
                 runner.run(test, out=io.StringIO().write)
     plt.close("all")
     assert runner.tries >= len(names) and runner.failures == 0
+
+
+
+def _key_texts(fig):
+    """Every line of text in the figure's side keys and parameter boxes (offset boxes)."""
+    from matplotlib.offsetbox import AnchoredOffsetbox, TextArea
+
+    out = []
+
+    def walk(box):
+        if isinstance(box, TextArea):
+            out.extend(box.get_text().split("\n"))
+        for child in getattr(box, "get_children", lambda: [])():
+            walk(child)
+
+    def axes_of(f):
+        yield from f.axes
+        for sf in getattr(f, "subfigs", []):
+            yield from axes_of(sf)
+
+    for ax in axes_of(fig):
+        for art in ax.artists:
+            if isinstance(art, AnchoredOffsetbox):
+                walk(art)
+    return out
+
+
+def test_plot_ppc_offset_layout_and_both_quantities():
+    from whisper_cbpf import plot_ppc
+    lc, res = _ppc_setup()
+    axes = plot_ppc(res, lc, layout="offset", quantity="both", offset=1.0)
+    assert axes.shape == (1, 2)
+    mag, flux = axes[0]
+    assert mag.yaxis_inverted() and not flux.yaxis_inverted()
+    keys = _key_texts(mag.figure)
+    assert "g" in keys and "r + 1" in keys                    # magnitudes: redder band shifted down
+    assert flux.get_ylabel() == r"scaled $F_\nu$ [Jy]" and flux.get_yscale() == "log"
+    plt.close(mag.figure)
+    grid = plot_ppc(res, lc, quantity="both")
+    assert grid.shape[0] == 2                                 # magnitude block, flux block
+    plt.close(np.ravel(grid)[0].figure)
+    with pytest.raises(ValueError, match="Unknown layout"):
+        plot_ppc(res, lc, layout="nope")
+
+
+def test_plot_ppc_parameter_box_gives_median_and_68_interval():
+    from whisper_cbpf import plot_ppc
+    from whisper_cbpf.plotting import _fmt_value
+    lc, res = _ppc_setup()
+    axes = plot_ppc(res, lc, layout="offset")
+    lines = _key_texts(np.ravel(axes)[0].figure)
+    assert "median, 68 % interval" in lines
+    x = res.samples["amplitude"].to_numpy(float)
+    med, lo, hi = np.percentile(x, [50, 16, 84])
+    assert any(line == rf"$\mathrm{{amplitude}} = {_fmt_value(med, lo, hi)}$" for line in lines)
+    plt.close("all")
+    axes = plot_ppc({"a": res, "b": res}, lc)                 # several fits: no box by default
+    assert "median, 68 % interval" not in _key_texts(np.ravel(axes)[0].figure)
+    plt.close("all")
+
+
+def test_value_format_rounds_to_two_significant_figures_of_the_error():
+    from whisper_cbpf.plotting import _fmt_value
+    assert _fmt_value(7.18512, 7.0851, 7.2411) == "7.185^{+0.056}_{-0.100}"
+    assert _fmt_value(1.0, 0.9, 1.1) == r"1.00 \pm 0.10"
+    assert _fmt_value(58279.4512, 58278.65, 58280.29) == "58279.45^{+0.84}_{-0.80}"   # MJD: no 10^n
+    assert _fmt_value(2.5e45, 2.0e45, 3.1e45) == r"(2.50^{+0.60}_{-0.50})\times10^{45}"
+    assert _fmt_value(float("nan"), 0, 1) == "--"
+
+
+def test_bands_are_ordered_and_coloured_by_wavelength():
+    from matplotlib.colors import to_rgb
+    from whisper_cbpf.plotting import _band_colors, _band_order
+    assert _band_order(["sdssi", "bessellv", "sdssu", "ztfg", "uvw2", "mystery"]) == \
+        ["uvw2", "sdssu", "ztfg", "bessellv", "sdssi", "mystery"]
+    col = _band_colors(["ztfg", "ztfr"])
+    r, g, b = to_rgb(col["ztfg"])
+    assert g > r                                          # g is green ...
+    r, g, b = to_rgb(col["ztfr"])
+    assert r > g and r > b                                # ... and r is red-orange
+    assert _band_colors(["ztfg", "ztfr", "sdssi"])["ztfg"] == col["ztfg"]   # same band, same colour
+    near = _band_colors(["sdssg", "ztfg"])                # 100 A apart: kept distinct
+    assert near["sdssg"] != near["ztfg"]
+
+
+def test_plot_corner_writes_each_posteriors_99_interval_above_the_histograms():
+    import pandas as pd
+    from whisper_cbpf import plot_corner
+    from whisper_cbpf.plotting import _fmt_value
+    rng = np.random.default_rng(1)
+    a = pd.DataFrame({"x": rng.normal(0, 1, 4000), "y": rng.normal(2, 0.5, 4000)})
+    b = pd.DataFrame({"x": rng.normal(1, 1, 4000), "y": rng.normal(2, 0.5, 4000)})
+    axes = plot_corner([a, b], labels=["A", "B"])
+    titles = [t.get_text() for t in axes[0, 0].texts]
+    want = [f"${_fmt_value(*np.percentile(f['x'], [50, 0.5, 99.5]))}$" for f in (a, b)]
+    assert titles == want
+    for j in range(2):                                    # no histogram is cut at the top
+        top = max(np.max(p.get_xy()[:, 1]) for p in axes[j, j].patches)
+        assert axes[j, j].get_ylim()[1] >= top
+    plt.close("all")
+    axes = plot_corner([a], show_titles=False)
+    assert not axes[0, 0].texts
+    plt.close("all")
+
+
+def test_plot_light_curve_offset_layout_and_style_stays_local(at2017gfo_csv):
+    import matplotlib
+    from whisper_cbpf import load_lightcurve, plot_light_curve
+    before = dict(matplotlib.rcParams)
+    lc = load_lightcurve(at2017gfo_csv, band_lookup=True, redshift=0.0098)
+    ax, = plot_light_curve(lc, layout="offset", quantity="flux")
+    assert ax.get_ylabel().startswith(r"scaled $F_\nu$") and ax.get_yscale() == "log"
+    assert ax.figure.dpi == 150
+    plt.close("all")
+    after = dict(matplotlib.rcParams)
+    assert {k: v for k, v in after.items() if before.get(k) != v} == {}   # session untouched
+
+
+
+def test_plot_corner_takes_many_posteriors_each_with_its_own_colour_and_style():
+    import pandas as pd
+    from matplotlib.colors import to_hex
+    from whisper_cbpf import plot_corner
+    rng = np.random.default_rng(2)
+    frames = [pd.DataFrame({"a": rng.normal(i, 1, 600), "b": rng.normal(0, 1, 600)}) for i in range(7)]
+    axes = plot_corner(frames)                              # 5+ posteriors used to crash
+    fig = np.ravel(axes)[0].figure
+    handles = fig.get_axes()[-1].get_legend().legend_handles
+    pairs = {(to_hex(h.get_color()), str(h.get_linestyle())) for h in handles}
+    assert len(pairs) == 7                                  # posteriors 1 and 6 no longer look alike
+    plt.close(fig)
+
+
+def test_saving_a_figure_defaults_to_300_dpi(tmp_path):
+    from PIL import Image
+    from whisper_cbpf import LightCurve, plot_light_curve
+    lc = LightCurve(time=[1.0, 2.0, 4.0], band=["ztfg"] * 3, magnitude=[19.0, 18.8, 19.2],
+                    magnitude_err=[0.1] * 3)
+    ax, = plot_light_curve(lc, layout="offset")
+    plt.savefig(tmp_path / "a.png")
+    ax.figure.savefig(tmp_path / "b.png", dpi=72)           # an explicit dpi still wins
+    plt.close("all")
+    assert round(Image.open(tmp_path / "a.png").info["dpi"][0]) == 300
+    assert round(Image.open(tmp_path / "b.png").info["dpi"][0]) == 72
+
+
+def test_ppc_colors_override_a_single_fit_by_band():
+    from matplotlib.colors import to_hex
+    from whisper_cbpf import plot_ppc
+    lc, res = _ppc_setup()
+    label = res.sampler
+    axes = plot_ppc(res, lc, colors={label: "#000000"}, panel_by="band")
+    assert to_hex(axes[0, 0].lines[0].get_color()) == "#000000"
+    plt.close("all")
+    axes = plot_ppc(res, lc, colors={"g": "#123456"}, panel_by="band", bands=["g"])
+    assert to_hex(axes[0, 0].lines[0].get_color()) == "#123456"
+    plt.close("all")
+
+
+def test_parameter_box_keeps_log10_and_unit_with_a_custom_symbol():
+    import pandas as pd
+    from types import SimpleNamespace
+    from whisper_cbpf.plotting import _param_lines
+    from whisper_cbpf.priors import LogUniform, Prior
+    rng = np.random.default_rng(3)
+    res = SimpleNamespace(samples=pd.DataFrame({"mej": 10 ** rng.normal(-2, 0.1, 2000)}),
+                          provenance={"model": {"prior": {"parameters": {
+                              "mej": {"type": "LogUniform", "low": 1e-4, "high": 1.0}}}}})
+    plain, = _param_lines(res)
+    custom, = _param_lines(res, overrides={"mej": r"$M_{\rm sh}$"})
+    assert plain.startswith(r"$\log_{10}(M_{\rm ej}/M_\odot) = ")
+    assert custom.startswith(r"$\log_{10}(M_{\rm sh}/M_\odot) = ")
+    assert plain.split(" = ")[1] == custom.split(" = ")[1]
+
+
+def test_value_format_edge_cases_from_review():
+    from whisper_cbpf.plotting import _fmt_value
+    assert _fmt_value(2e-4, 2e-4 - 0.3, 2e-4 + 0.3) == r"0.00 \pm 0.30"     # small median, big error
+    assert _fmt_value(-0.001, -0.501, 0.499) == r"0.00 \pm 0.50"            # no negative zero
+    assert _fmt_value(99999.6, 94999.6, 104999.6) == r"(1.000 \pm 0.050)\times10^{5}"
+    assert _fmt_value(9.96, 9.86, 10.06) == r"9.96 \pm 0.10"                 # float noise
+    assert _fmt_value(-0.00042, -0.00052, -0.00030) == r"(-4.2^{+1.2}_{-1.0})\times10^{-4}"
+    assert _fmt_value(1.0, 1.0, 1.0) == "1"                                   # a point mass
+
+
+
+def test_plot_model_comparison_colours_bars_by_the_number_of_parameters():
+    from whisper_cbpf.plotting import plot_model_comparison
+    table = _table().assign(n_params=[5, 9, 7])
+    table.attrs["criterion"] = "BIC"
+    ax = plot_model_comparison(table)
+    fig = ax.figure
+    assert len(fig.axes) == 2                                # the panel and its colour bar
+    assert "free parameters" in fig.axes[1].get_ylabel()
+    c5, c9 = (tuple(p.get_facecolor()) for p in ax.patches)
+    assert c5 != c9 and sum(c5[:3]) > sum(c9[:3])            # more parameters, darker
+    plt.close("all")
+
+
+def test_plot_forecast_keeps_the_next_window_and_shows_the_recent_data():
+    from whisper_cbpf.forecast import forecast
+    from whisper_cbpf.plotting import plot_forecast
+    lc, res = _ppc_setup()
+    fc = forecast(res, np.linspace(31.0, 200.0, 40), ["g"], lc=lc)
+    ax = plot_forecast(fc, lc=lc, window=90)
+    median = [ln for ln in ax.get_lines() if ln.get_label() == "g"][0]
+    t = np.asarray(median.get_xdata(), float)
+    assert t.max() <= float(np.max(lc.time)) + 90 + 1e-9        # 90 days after the last point
+    assert ax.get_xlim()[0] < float(np.max(lc.time))             # the data before it are shown
+    assert "last observation" in [x.get_text() for x in ax.get_legend().get_texts()]
+    plt.close("all")
+    with pytest.raises(ValueError, match="no forecast time lies"):
+        plot_forecast(forecast(res, [500.0, 510.0], ["g"], lc=lc), lc=lc, window=90)
+
+
+def test_flux_offsets_are_factors_on_a_log_axis():
+    from whisper_cbpf import plot_ppc
+    from whisper_cbpf.plotting import _offset_label
+    lc, res = _ppc_setup()
+    axes = plot_ppc(res, lc, layout="offset", quantity="flux", offset=0.5)
+    ax = axes[0, 0]
+    assert ax.get_yscale() == "log"
+    assert _offset_label("r", -0.5, "flux") in _key_texts(ax.figure)
+    plt.close("all")
+
+
+def test_several_fits_by_band_get_a_difference_panel():
+    from whisper_cbpf import plot_ppc
+    lc, res = _ppc_setup()
+    axes = plot_ppc({"a": res, "b": res}, lc, panel_by="band")
+    fig = np.ravel(axes)[0].figure
+    n_panels = sum(ax.get_visible() for ax in np.ravel(axes))
+    shown = [ax for ax in fig.axes if ax.get_visible() and ax.get_label() != "<colorbar>"]
+    assert len(shown) >= 2 * n_panels                          # one difference panel per band
+    plt.close("all")
+    axes = plot_ppc({"a": res, "b": res}, lc, panel_by="band", difference=False)
+    fig = np.ravel(axes)[0].figure
+    assert len([ax for ax in fig.axes if ax.get_visible()]) == sum(
+        ax.get_visible() for ax in np.ravel(axes)) + 1          # the panels and the key column
+    plt.close("all")
+
+
+def test_corner_table_gives_each_posteriors_max_likelihood_draw():
+    import pandas as pd
+    from whisper_cbpf import plot_corner
+    from whisper_cbpf.plotting import _fmt_plain
+    rng = np.random.default_rng(4)
+    frames = []
+    for i in range(2):
+        f = pd.DataFrame({p: rng.normal(i, 1, 800) for p in "abcdef"})
+        f["log_likelihood"] = -((f["a"] - i) ** 2)
+        frames.append(f)
+    axes = plot_corner(frames, labels=["A", "B"], parameters=list("abcdef"))
+    fig = np.ravel(axes)[0].figure
+    tables = [t for ax in fig.axes for t in ax.tables]
+    assert len(tables) == 1
+    cells = {(r, c): cell.get_text().get_text() for (r, c), cell in tables[0].get_celld().items()}
+    best = frames[1].iloc[int(np.argmax(frames[1]["log_likelihood"]))]
+    assert cells[(1, 1)] == _fmt_plain(best["a"])               # row "a", column "B"
+    assert cells[(0, 0)] == "A" and cells[(0, 1)] == "B"
+    plt.close("all")
