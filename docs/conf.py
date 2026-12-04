@@ -45,7 +45,8 @@ intersphinx_mapping = {
 
 templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_scripts", "tutorials/data",
-                    "**.ipynb_checkpoints"]
+                    "**.ipynb_checkpoints",
+                    "MIGRATION.md"]  # commented out of the site (see index.md)
 # The in-depth guides link to files of the repository (README.md, tests/...) that are not pages.
 suppress_warnings = ["myst.xref_missing", "myst.header"]
 
@@ -55,8 +56,8 @@ html_static_path = ["_static"]
 html_css_files = ["custom.css"]
 html_favicon = "_static/favicon.png"
 html_theme_options = {
-    "light_logo": "whisper_logo_light.svg",
-    "dark_logo": "whisper_logo_dark.svg",
+    "light_logo": "whisper_logo.png",
+    "dark_logo": "whisper_logo.png",
     "sidebar_hide_name": True,
     "source_repository": "https://github.com/phelipedarc/WHISPER-CBPF",
     "source_branch": "main",

@@ -14,17 +14,22 @@ samplers, from one function call.
 ```python
 import whisper_cbpf as wp
 
-# your photometry: the g band of the kilonova AT2017gfo, first ten days
-lc = wp.load_lightcurve("at2017gfo.csv", redshift=0.0098).select_bands(["g"])
-lc = lc.set_explosion_date(57982.529).select_time_window(0.0, 10.0)
+# your photometry: the kilonova AT2017gfo, g r i z, first ten days after the merger
+lc = wp.load_lightcurve("at2017gfo.csv", redshift=0.0098, explosion_date=57982.529,
+                        bands=["g", "r", "i", "z"]).select_time_window(0.0, 10.0)
 
-# fit a model, check that it converged, plot it over the data
-prior = wp.Prior({"amplitude": wp.LogUniform(1e-5, 1e-1),
-                  "rise_time": wp.LogUniform(0.01, 5.0),
-                  "decay_time": wp.LogUniform(0.1, 20.0)})
-res = wp.fit(lc, "flare", sampler="mcmc", prior=prior, space="magnitude")
+# a one-component kilonova (Villar et al. 2017), in JAX: runs on a CPU or a GPU
+dl = wp.luminosity_distance_cm(lc.redshift)
+prior = wp.Prior({"mej": wp.LogUniform(1e-3, 0.5),        # ejecta mass [Msun]
+                  "vej": wp.Uniform(0.05, 0.5),           # ejecta velocity [c]
+                  "kappa": wp.LogUniform(0.1, 30.0),      # grey opacity [cm^2/g]
+                  "temperature_floor": wp.LogUniform(100.0, 6000.0)})  # [K]
+model = wp.kilonova_model(lc.bands, lc.redshift, dl, default_system="sdss", prior=prior)
+
+# fit it, check that it converged, plot it over the data
+res = wp.fit(lc, model, sampler="emcee_jax")
 print(res.diagnostics())
-wp.plot_ppc(res, lc, model="flare")
+wp.plot_ppc(res, lc, model=model)
 ```
 
 ::::{grid} 1 2 2 3
@@ -184,6 +189,8 @@ citing
 changelog
 ```
 
+% MIGRATION (the migration guide from the two legacy packages) is commented out of the menu;
+% to restore it, add MIGRATION back below PORTING_NOTES and remove it from exclude_patterns.
 ```{toctree}
 :hidden:
 :caption: In depth
@@ -195,7 +202,6 @@ PHOTOMETRY
 VALIDATION
 GPU_SETUP
 PORTING_NOTES
-MIGRATION
 API_REFERENCE
 TUTORIAL
 ```
