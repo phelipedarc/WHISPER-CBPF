@@ -59,7 +59,7 @@ PLOT_STYLE = {
     "axes.linewidth": 1.2,
     "axes.unicode_minus": True,
     "lines.linewidth": 2.6,
-    "lines.markersize": 7.5,
+    "lines.markersize": 6.0,
     "lines.markeredgecolor": "black",
     "lines.markeredgewidth": 0.9,
     "errorbar.capsize": 0,
@@ -600,8 +600,15 @@ def _time_label(lc):
     return f"days since {ref}" + ("" if mjd is None else f" (MJD {mjd:.3f})")
 
 
+#: Error bars: near-black, so they read over the band colours and the shaded credible bands.
+_ERR_COLOR = "0.12"
+
+
 def _scatter(ax, time, y, yerr, cat, color, label=None):
-    """Plot one band's points, split by marker category (black-edged markers)."""
+    """Plot one band's points, split by marker category (black-edged markers, dark error bars).
+
+    The bar is drawn under its marker; one shorter than the marker's radius is inside the symbol.
+    """
     labeled = False
     for c in ("det", "lowsnr", "ul"):
         m = cat == c
@@ -616,8 +623,9 @@ def _scatter(ax, time, y, yerr, cat, color, label=None):
         if c == "ul" or yerr is None:
             ax.plot(time[m], y[m], **style)
         else:
-            ax.errorbar(time[m], y[m], yerr=yerr[m], ecolor=color,
-                        elinewidth=0.5 * rc["lines.linewidth"], capsize=0, **style)
+            ax.errorbar(time[m], y[m], yerr=yerr[m], ecolor=_ERR_COLOR,
+                        elinewidth=0.5 * rc["lines.linewidth"], capsize=0.4 * rc["lines.markersize"],
+                        capthick=0.5 * rc["lines.linewidth"], **style)
         labeled = labeled or (lab is not None)
 
 
@@ -838,17 +846,58 @@ def _check_intervals(intervals):
     return levels
 
 
-def _ppc_draws(result, model, tgrid, band_list, n_draws, seed):
-    """Model flux density [Jy] of ``n_draws`` posterior draws per band over ``tgrid``:
-    ``{band: array (n_draws, len(tgrid))}``."""
+#: Noise replicates per posterior draw when the bands include the fitted scatter.
+_NOISE_REPLICATES = 16
+
+
+def _fit_scatter(result, lc, model):
+    """``(column, space)`` of the fit's free extra-scatter term sigma, or ``(None, None)``.
+
+    The column is the one the fit recorded (``info['scatter_param']``), else the single posterior
+    column that is neither a model parameter nor a diagnostic, as in
+    :func:`whisper_cbpf.metrics.predictive_metrics`; the space (``'magnitude'`` or ``'flux'``) is the
+    one the fit was scored in, else the one its likelihood resolves for ``lc``.
+    """
+    from .forecast import _model_of
+    from .likelihood._numpy import resolve_space
+    from .metrics._numpy import _resolve_scatter
+
+    info = getattr(result, "info", None) or {}
+    samples = getattr(result, "samples", None)
+    if samples is None:
+        return None, None
+    m = _model_of(result, model)
+    col, _ = _resolve_scatter(list(samples.columns), m, None, info.get("scatter_param", "auto"))
+    if col is None:
+        return None, None
+    block = info.get("predictive_metrics") if isinstance(info.get("predictive_metrics"), dict) else {}
+    space = block.get("space") or resolve_space(lc, info.get("space", "auto"))
+    return col, space
+
+
+def _ppc_draws(result, model, tgrid, band_list, n_draws, seed, scatter=(None, None)):
+    """Flux density [Jy] of ``n_draws`` posterior draws per band over ``tgrid``:
+    ``{band: array (n, len(tgrid))}``.
+
+    Without ``scatter`` each row is a model curve (``n = n_draws``). With ``scatter=(column, space)``
+    each draw is repeated :data:`_NOISE_REPLICATES` times with Gaussian noise of that draw's own
+    sigma added in the fit's space (magnitudes or flux), so the quantiles are those of a new
+    observation (posterior-predictive, model plus fitted scatter; Villar et al. 2017, Hogg, Bovy &
+    Lang 2010). A replicate's noise is the same at every grid time, which keeps the band edges
+    smooth; the quantiles at each time are unaffected.
+    """
     from .forecast import _model_of
 
     m = _model_of(result, model)                # names model= when the fit's model is unknown here
     samples = result.samples
     cols = [c for c in m.parameters if c in samples.columns]
     draws = samples[cols].to_numpy(dtype=float)
-    idx = np.random.default_rng(seed).choice(
-        len(draws), size=min(n_draws, len(draws)), replace=len(draws) < n_draws)
+    rng = np.random.default_rng(seed)
+    idx = rng.choice(len(draws), size=min(n_draws, len(draws)), replace=len(draws) < n_draws)
+    col, space = scatter
+    if col is not None:
+        sig = np.abs(samples[col].to_numpy(dtype=float)[idx])
+        z = rng.standard_normal((len(idx), _NOISE_REPLICATES)) * sig[:, None]
     out = {}
     for b in band_list:
         gb = np.array([b] * len(tgrid))
@@ -856,6 +905,12 @@ def _ppc_draws(result, model, tgrid, band_list, n_draws, seed):
         for i, j in enumerate(idx):
             p = {c: float(draws[j, k]) for k, c in enumerate(cols)}
             stack[i] = np.asarray(m.predict(p, tgrid, gb), float)
+        if col is not None:
+            if space == "magnitude":           # m + sigma z  <=>  f * 10**(-0.4 sigma z)
+                stack = (stack[:, None, :] * 10.0 ** (-0.4 * z[:, :, None]))
+            else:
+                stack = stack[:, None, :] + z[:, :, None]
+            stack = stack.reshape(-1, len(tgrid))
         out[b] = stack
     return out
 
@@ -863,10 +918,18 @@ def _ppc_draws(result, model, tgrid, band_list, n_draws, seed):
 def _ppc_quantiles(stack, quantity, intervals, scale=1.0):
     """``(median, [(lo, hi) per interval])`` of a flux stack [Jy] in ``quantity`` (flux times
     ``scale``, or AB magnitude), the intervals in the order given."""
-    y = _flux_to_quantity(stack, quantity) * (scale if quantity == "flux" else 1.0)
+    # Quantiles are taken in flux and then mapped (the magnitude map is monotone, so they stay
+    # quantiles). A flux quantile <= 0 (flux-space noise below zero) has no magnitude: it is NaN,
+    # a band edge fainter than any magnitude, which draw_band runs off the axis.
     pct = [50.0] + [p for i in intervals for p in (50.0 - i / 2.0, 50.0 + i / 2.0)]
-    q = np.nanpercentile(y, pct, axis=0)
-    return q[0], [(q[1 + 2 * k], q[2 + 2 * k]) for k in range(len(intervals))]
+    q = np.nanpercentile(np.asarray(stack, float), pct, axis=0)
+    if quantity in ("flux", "flux_density"):
+        q = q * scale
+        return q[0], [(q[1 + 2 * k], q[2 + 2 * k]) for k in range(len(intervals))]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        m = np.where(q > 0, -2.5 * np.log10(np.where(q > 0, q, 1.0) / _AB_ZP_JY), np.nan)
+    # the faint flux quantile is the larger magnitude: (bright, faint) keeps lo <= hi
+    return m[0], [(m[2 + 2 * k], m[1 + 2 * k]) for k in range(len(intervals))]
 
 
 def _ppc_curves(result, model, tgrid, band_list, quantity, n_draws, seed, intervals=(95.0,)):
@@ -889,9 +952,17 @@ def _data_limits(values, errors, invert, pad=0.08):
     return (hi, lo) if invert else (lo, hi)
 
 
-def _interval_key(levels, alphas):
-    """Side-panel swatches for the shaded credible bands."""
-    return [({"color": "0.35", "patch_alpha": min(1.0, a + 0.12)}, f"{lvl:g} %")
+def _interval_key(levels, alphas, with_scatter=False):
+    """Side-panel swatches for the shaded credible bands. ``with_scatter``: ``True`` when every
+    fit's bands include its fitted scatter, or the list of the fits whose bands do (others are
+    model only)."""
+    if with_scatter is True:
+        tail = r" (model $\oplus\,\sigma$)"
+    elif with_scatter:
+        tail = r" ($\oplus\,\sigma$: " + ", ".join(map(str, with_scatter)) + ")"
+    else:
+        tail = ""
+    return [({"color": "0.35", "patch_alpha": min(1.0, a + 0.12)}, f"{lvl:g} %{tail}")
             for lvl, a in zip(levels, alphas)]
 
 
@@ -899,14 +970,17 @@ def _interval_key(levels, alphas):
 def plot_ppc(results, lc, model=None, *, quantity="apparent_mag", layout="grid", panel_by="auto",
              n_draws=200, bands=None, tmin=None, tmax=None, ncols=None, colors=None, figsize=None,
              title=None, seed=0, save=None, intervals=(68, 95), offset="auto", show_params="auto",
-             param_interval=68, param_labels=None, difference="auto"):
+             param_interval=68, param_labels=None, difference="auto", predictive="auto"):
     """Posterior-predictive check: the fitted model over the data, in magnitudes and/or flux.
 
     For each fit, draws ``n_draws`` posterior samples, evaluates the model on a smooth time grid, and
-    shades the **68 % and 95 % credible bands of the model curve** (the 16-84 and 2.5-97.5
-    percentiles of the posterior draws; ``intervals=``) around the median curve, over the observed
-    photometry. The bands show the model's own uncertainty; they do not add the fitted extra
-    scatter (``sigma``) or the measurement errors, which the data's error bars show. Two layouts:
+    shades the **68 % and 95 % bands** (the 16-84 and 2.5-97.5 percentiles; ``intervals=``) around
+    the median curve, over the observed photometry and its 1-sigma error bars. When the fit has a
+    free extra-scatter term :math:`\\sigma` (e.g. ``likelihood="gaussian_scatter"``) the bands are
+    **posterior-predictive**: each draw's own :math:`\\sigma` is added as Gaussian noise in the
+    space the fit was scored in, so about 68 % of the points should sit inside the 68 % band once
+    their own error bars are allowed for. Without one, or with ``predictive="model"``, the bands
+    are the model curve's own credible bands. Two layouts:
 
     * ``layout='grid'`` (default) — a grid of panels: ``panel_by='method'`` gives one panel per fit
       with all bands overlaid (band-coloured), ``panel_by='band'`` one panel per band with all fits
@@ -961,6 +1035,11 @@ def plot_ppc(results, lc, model=None, *, quantity="apparent_mag", layout="grid",
         Several fits in the grid layout by band: a panel under each band with every fit's median
         and credible bands minus the first fit's median, so the fits' differences and band widths
         are visible at their own scale. ``"auto"``: on for several fits.
+    predictive : {"auto", "model", "observed"}, default "auto"
+        What the bands show. ``"observed"``: the distribution of a new observation, the model
+        draws plus the fitted scatter :math:`\\sigma` (needs a scatter column in the posterior).
+        ``"model"``: the model curve only. ``"auto"``: ``"observed"`` for a fit with a scatter
+        term, else ``"model"``. The key says which (``model ⊕ σ``).
     figsize, title, seed, save
         Presentation (``title`` defaults to the light curve's name; ``save`` writes 300 dpi) and the
         seed of the draws.
@@ -1026,7 +1105,20 @@ def plot_ppc(results, lc, model=None, *, quantity="apparent_mag", layout="grid",
     hi_t = float(np.max(t)) if tmax is None else float(tmax)
     tgrid = np.linspace(max(lo_t, 1e-3) if lo_t >= 0 else lo_t, hi_t, 300)
 
-    draws = {lbl: _ppc_draws(r, model, tgrid, band_list, n_draws, seed) for lbl, r in fits.items()}
+    if predictive not in ("auto", "model", "observed"):
+        raise ValueError(f"predictive must be 'auto', 'model' or 'observed'; got {predictive!r}")
+    scatter = {lbl: ((None, None) if predictive == "model" else _fit_scatter(r, full, model))
+               for lbl, r in fits.items()}
+    if predictive == "observed":
+        missing = [lbl for lbl, (c, _) in scatter.items() if c is None]
+        if missing:
+            raise ValueError(f"predictive='observed' needs a fitted scatter term; {missing} have "
+                             f"none. Fit with likelihood='gaussian_scatter', or use "
+                             f"predictive='model'.")
+    have = [lbl for lbl, (c, _) in scatter.items() if c is not None]
+    with_scatter = True if len(have) == len(scatter) else have    # all, or the fits that do
+    draws = {lbl: _ppc_draws(r, model, tgrid, band_list, n_draws, seed, scatter[lbl])
+             for lbl, r in fits.items()}
     curves = {qn: {lbl: {b: _ppc_quantiles(s, qn, levels, fscale) for b, s in d.items()}
                    for lbl, d in draws.items()} for qn in quantities}
     # widest first, lightest; each narrower level is drawn over it, darker
@@ -1058,14 +1150,28 @@ def plot_ppc(results, lc, model=None, *, quantity="apparent_mag", layout="grid",
         def sh(v):
             v = _shift(v, off, kind)
             return v if kind != "flux" or not log_flux else np.where(v > 0, v, np.nan)
+
+        def faint_edge(v):
+            # a band edge with no flux (the noise reaches zero flux there) runs off the faint end
+            # of the axis, so the band keeps its bright edge instead of vanishing
+            v = sh(v)
+            if kind != "flux":
+                return np.where(np.isfinite(v), v, np.nanmax(sh(med)) + 50.0)
+            if log_flux:
+                pos = sh(med)[np.isfinite(sh(med))]
+                return np.where(np.isfinite(v), v, 1e-6 * pos.min() if pos.size else np.nan)
+            return v
         for (lo, hi), a in zip(lohi, alphas):
-            ax.fill_between(tg, sh(lo), sh(hi), color=color, alpha=a, lw=0, zorder=1)
+            ax.fill_between(tg, faint_edge(lo), faint_edge(hi), color=color, alpha=a, lw=0,
+                            zorder=1)
         if edge and lohi:                       # outline the widest band so its width shows
             lo, hi = lohi[0]
             for v in (lo, hi):
                 ax.plot(tg, sh(v), color=color, ls=ls, lw=0.35 * matplotlib.rcParams[
                     "lines.linewidth"], alpha=0.9, zorder=2)
-        ax.plot(tg, sh(med), color=color, ls=ls, zorder=3)
+        # a thinner median than the global line width, so a narrow band still shows around it
+        ax.plot(tg, sh(med), color=color, ls=ls, lw=0.65 * matplotlib.rcParams["lines.linewidth"],
+                zorder=3)
         if ys is not None:
             e = None if yerr is None else (yerr if kind != "flux" else yerr * 10.0 ** off)
             _scatter(ax, tb, sh(ys), e, catb, data_color or color)
@@ -1117,7 +1223,7 @@ def plot_ppc(results, lc, model=None, *, quantity="apparent_mag", layout="grid",
                               + ylabels[qn])
             entries = [({"color": band_col[b], "line": True, "marker": "o"},
                         _offset_label(b, offs[b], kind))
-                       for b in band_list] + _interval_key(levels, alphas) + _marker_key(cat)
+                       for b in band_list] + _interval_key(levels, alphas, with_scatter) + _marker_key(cat)
             last = col == nq - 1
             _side_panel(axes[0, col], entries, box if last else None, box_title if last else None)
         for ax in axes[-1]:
@@ -1267,7 +1373,7 @@ def plot_ppc(results, lc, model=None, *, quantity="apparent_mag", layout="grid",
                          "ls": _CORNER_LINESTYLES[k % len(_CORNER_LINESTYLES)]}, str(lbl))
                        for k, lbl in enumerate(fits)]
             entries.append(({"marker": "o", "color": "0.25"}, "data"))
-        entries += _interval_key(levels, alphas) + _marker_key(cat)
+        entries += _interval_key(levels, alphas, with_scatter) + _marker_key(cat)
         if compare:
             entries.append(({"color": "0.3", "line": True, "lw": 0.9},
                             f"edge of the {levels[0]:g} % band"))

@@ -140,7 +140,8 @@ wp.plot_light_curve(tde, layout="offset")
 ```
 
 ```{figure} /_static/figures/light_curves_2018dyb.png
-AT 2018dyb in six bands; the late `sdssu` points are taken 150 to 270 days after the peak.
+AT 2018dyb in six bands; the late `sdssu` points are taken 150 to 270 days after the peak. The
+1σ error bars (median 0.005 mag, after 1-day binning) are smaller than the symbols.
 ```
 
 **Next:** pick a model in {doc}`models`, or go straight to a fit in {doc}`inference`.

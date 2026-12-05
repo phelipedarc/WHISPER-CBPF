@@ -125,7 +125,9 @@ res = wp.load_result("2018dyb_tde_analytical.npz")
 ```
 
 ```{figure} /_static/figures/inference_ppc.png
-AT 2018dyb: median model with 68/95 % bands in each band, and the posterior medians.
+AT 2018dyb: median model with the 68/95 % bands of a new observation (model ⊕ fitted σ = 0.09
+mag) in each band, and the posterior medians. The 1σ error bars (0.002-0.02 mag) are smaller
+than the symbols.
 ```
 
 ## Other data, other models

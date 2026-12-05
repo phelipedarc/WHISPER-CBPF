@@ -52,7 +52,10 @@ bands. Triangles are upper limits.
 ## 2. The fit over the data
 
 A posterior predictive check (PPC) draws curves from the posterior and shades their 68 % and 95 %
-bands over the observations:
+bands over the observations and their 1σ error bars. When the fit has a scatter term `sigma`
+(`likelihood="gaussian_scatter"`), each draw's own `sigma` is added as noise, so the bands are
+those of a new observation (the key reads "model ⊕ σ") and about 68 % of the points should fall
+in the 68 % band. `predictive="model"` shades the model curve's own credible bands instead:
 
 ```python
 wp.plot_ppc(res, det, model=m)                                    # one panel per band
@@ -65,7 +68,8 @@ fit a box gives each parameter's median and 68 % interval (`show_params=False` h
 fits go in a dict, `wp.plot_ppc({"a": res, "b": res_b}, det, model=m)`.
 
 ```{figure} /_static/figures/plotting_ppc_both.png
-`layout="offset", quantity="both"`: the fit in magnitudes (left) and flux (right).
+`layout="offset", quantity="both"`: the fit in magnitudes (left) and flux (right). The bands
+include the fitted σ (0.09 mag); the data's 1σ error bars are smaller than the symbols.
 ```
 
 ## 3. Corner plot

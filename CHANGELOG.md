@@ -233,6 +233,15 @@ prior of a free `t_exp` all change.
   earlier run, load about 13): 9.76 → 6.67 ms and 8.64 → 5.68 ms.
 
 ### Changed
+- **`plot_ppc` bands include the fitted scatter.** For a fit with a scatter term (`sigma`,
+  `likelihood="gaussian_scatter"`) the 68 % and 95 % bands are now posterior-predictive: each
+  draw's own `sigma` is added as Gaussian noise in the space the fit was scored in, and the key
+  reads "model ⊕ σ". New option `predictive=` (`"auto"`, `"model"`, `"observed"`); `"model"`
+  restores the model-only bands. On AT 2018dyb (`tde_analytical`, `sigma` = 0.089 mag, g, u and i
+  bands) the 68 % band went from 0.03-0.04 mag (median width), about the median line's thickness,
+  to 0.18 mag.
+- **Error bars show over markers and bands**: near-black with caps, markers 6 pt instead of 7.5 pt,
+  and the `plot_ppc` median line thinner (0.65 of the line width) so a narrow band shows around it.
 - **`tde_analytical`: the default prior has `kappa` LogUniform(0.05, 100) instead of redback's
   Uniform(0.05, 100)**, a deliberate difference from redback (docs/PORTING_NOTES.md,
   "`tde_analytical`: one deliberate prior difference"). The bounds are read from redback's prior

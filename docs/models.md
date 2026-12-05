@@ -60,7 +60,8 @@ print((-2.5 * np.log10(flux / 3631)).round(2))
 ```
 
 ```{figure} /_static/figures/models_tde_predict.png
-`m.predict` on a fine time grid, over AT 2018dyb's g-band data.
+`m.predict` on a fine time grid, over AT 2018dyb's g-band data (1σ error bars smaller than the
+symbols).
 ```
 
 ## 3. Priors: change, fix, pin

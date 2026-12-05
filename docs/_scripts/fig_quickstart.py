@@ -27,8 +27,10 @@ print(lc.n_points)
 
 prior = wp.Prior({"amplitude":  wp.LogUniform(1e-5, 1e-1),
                   "rise_time":  wp.LogUniform(0.01, 5.0),
-                  "decay_time": wp.LogUniform(0.1, 20.0)})
-res = wp.fit(lc, "flare", sampler="mcmc", prior=prior, space="magnitude", seed=0)
+                  "decay_time": wp.LogUniform(0.1, 20.0),
+                  "sigma":      wp.LogUniform(1e-3, 1.0)})
+res = wp.fit(lc, "flare", sampler="mcmc", prior=prior, likelihood="gaussian_scatter",
+             space="magnitude", seed=0)
 
 import pandas as pd
 print(pd.DataFrame(res.summary).T)

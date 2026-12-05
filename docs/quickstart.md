@@ -35,21 +35,25 @@ then keeps days 0 to 10 in that reference.
 ## 3. Fit a model
 
 `flare` is a fast rise with an exponential decay. Set a prior matched to the flux scale of
-the source (sub-mJy here):
+the source (sub-mJy here), and one for `sigma`, an extra scatter fitted with the model:
 
 ```python
 prior = wp.Prior({
     "amplitude": wp.LogUniform(1e-5, 1e-1),   # Jy
     "rise_time": wp.LogUniform(0.01, 5.0),    # days
     "decay_time": wp.LogUniform(0.1, 20.0),   # days
+    "sigma": wp.LogUniform(1e-3, 1.0),        # extra scatter [mag]
 })
 
 res = wp.fit(lc, "flare", sampler="mcmc", prior=prior,
-             space="magnitude", seed=0)
+             likelihood="gaussian_scatter", space="magnitude", seed=0)
 ```
 
 `sampler="mcmc"` is emcee on the CPU (about 10 s); `space="magnitude"` evaluates the
-likelihood in magnitudes. Every other sampler takes the same call (see {doc}`samplers`).
+likelihood in magnitudes. `likelihood="gaussian_scatter"` adds `sigma` in quadrature to each
+point's error bar (Villar et al. 2017), so scatter that the flare shape does not follow widens
+the posterior instead of being ignored. Every other sampler takes the same call (see
+{doc}`samplers`).
 
 ## 4. The posterior
 
@@ -64,9 +68,10 @@ print(pd.DataFrame(res.summary).T)
 
 ```text
               median      ci16      ci84      mean       std
-amplitude   0.000616  0.000610  0.000622  0.000616  0.000006
-rise_time   0.027763  0.013503  0.053707  0.032604  0.019122
-decay_time  0.957630  0.953602  0.961577  0.957608  0.003900
+amplitude   0.000527  0.000492  0.000564  0.000527  0.000037
+rise_time   0.038830  0.015532  0.097920  0.054400  0.044504
+decay_time  1.049601  1.019851  1.082678  1.051408  0.032360
+sigma       0.248130  0.214897  0.288620  0.251599  0.038623
 ```
 
 ## 5. Convergence report
@@ -81,14 +86,14 @@ print(res.diagnostics())
 ```text
 Diagnostics of the mcmc fit of 'flare': PASSED
   check                                 value   result
-  posterior draws                       4800    pass
-  data points                           53      pass
-  stuck walkers                         0       pass
-  chain length / autocorrelation time   98.11   pass
-  split R-hat across walkers (largest)  1.012   pass
-  bulk ESS (smallest)                   938.3   pass
-  tail ESS (smallest)                   2342    pass
-  prior-edge pile-up                    0.0325  pass
+  posterior draws                       6400     pass
+  data points                           53       pass
+  stuck walkers                         0        pass
+  chain length / autocorrelation time   65.85    pass
+  split R-hat across walkers (largest)  1.012    pass
+  bulk ESS (smallest)                   942.6    pass
+  tail ESS (smallest)                   2414     pass
+  prior-edge pile-up                    0.02203  pass
 ```
 
 (Shortened: the full table also prints each threshold.)
@@ -100,7 +105,8 @@ wp.plot_ppc(res, lc, model="flare", save="quickstart_ppc.png")
 ```
 
 ```{figure} /_static/figures/quickstart_ppc.png
-Posterior predictive check: the flare model drawn from the posterior over the g-band data.
+Posterior predictive check over the g-band data and their 1σ error bars: the median curve and
+the 68 and 95 % bands of a new observation (the model draws with the fitted `sigma` added).
 ```
 
 ## 7. A second object, from ECSV

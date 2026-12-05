@@ -994,3 +994,108 @@ def test_corner_of_one_result_plots_only_its_parameters():
     assert not any("distance" in lab for lab in labels)
     assert r"$\tau\ [\mathrm{d}]$" in labels
     plt.close("all")
+
+
+def _with_scatter(res, sigma, space, same_draw=False):
+    """``res`` with a constant fitted-scatter column ``sigma`` recorded in ``space``."""
+    import dataclasses
+    s = res.samples.copy()
+    if same_draw:                                  # every draw the same model: only noise spreads
+        s = s.iloc[[0] * len(s)].reset_index(drop=True)
+    s["sigma"] = sigma
+    info = {**res.info, "scatter_param": "sigma",
+            "predictive_metrics": {**res.info.get("predictive_metrics", {}), "space": space}}
+    return dataclasses.replace(res, samples=s, info=info)
+
+
+def test_ppc_bands_add_the_fitted_scatter_in_magnitudes():
+    from whisper_cbpf.plotting import _fit_scatter, _ppc_draws
+    lc, res = _ppc_setup()
+    r = _with_scatter(res, 0.2, "magnitude", same_draw=True)
+    assert _fit_scatter(r, lc, None) == ("sigma", "magnitude")
+    tg = np.array([8.0, 20.0])
+    stack = _ppc_draws(r, None, tg, ["g"], 400, 0, _fit_scatter(r, lc, None))["g"]
+    mag = -2.5 * np.log10(stack)
+    assert stack.shape == (16 * min(400, len(r.samples)), 2)   # 16 noise replicates per draw
+    assert np.allclose(mag.std(axis=0), 0.2, rtol=0.06)       # one draw: the spread is sigma
+
+
+def test_ppc_bands_add_the_fitted_scatter_in_flux_and_say_so():
+    from whisper_cbpf import plot_ppc
+    from whisper_cbpf.plotting import _fit_scatter, _ppc_draws, _ppc_quantiles
+    lc, res = _ppc_setup()
+    r = _with_scatter(res, 0.3, "flux")
+    tg = np.linspace(1.0, 29.0, 30)
+    model_only = _ppc_quantiles(_ppc_draws(r, None, tg, ["g"], 200, 0)["g"], "flux", [68.0])[1][0]
+    pred = _ppc_quantiles(_ppc_draws(r, None, tg, ["g"], 200, 0, _fit_scatter(r, lc, None))["g"],
+                          "flux", [68.0])[1][0]
+    w_model, w_pred = model_only[1] - model_only[0], pred[1] - pred[0]
+    assert np.all(w_pred > w_model)
+    assert np.all(w_pred > 2 * 0.3 * 0.9)                      # at least the noise's 16-84 width
+    axes = plot_ppc(r, lc, bands=["g"])
+    assert r"68 % (model $\oplus\,\sigma$)" in _key_texts(np.ravel(axes)[0].figure)
+    plt.close(np.ravel(axes)[0].figure)
+    axes = plot_ppc(r, lc, bands=["g"], predictive="model")
+    assert {"68 %", "95 %"} <= set(_key_texts(np.ravel(axes)[0].figure))
+    plt.close(np.ravel(axes)[0].figure)
+
+
+def test_ppc_observed_bands_need_a_scatter_term():
+    from whisper_cbpf import plot_ppc
+    lc, res = _ppc_setup()
+    with pytest.raises(ValueError, match="needs a fitted scatter term"):
+        plot_ppc(res, lc, predictive="observed")
+    with pytest.raises(ValueError, match="predictive must be"):
+        plot_ppc(res, lc, predictive="noise")
+
+
+def test_error_bars_are_dark_and_capped_so_they_show_over_the_bands():
+    from matplotlib.colors import to_rgb
+    from whisper_cbpf import plot_ppc
+    lc, res = _ppc_setup()
+    ax = plot_ppc(res, lc, bands=["g"], quantity="flux")[0, 0]
+    bars = [c for c in ax.containers if c.has_yerr]
+    assert bars
+    caps, (stems,) = bars[0].lines[1], bars[0].lines[2]
+    assert np.allclose(stems.get_colors()[0][:3], to_rgb("0.12"))
+    assert len(caps) == 2                                       # upper and lower caps
+    plt.close(ax.figure)
+
+
+def test_ppc_key_names_only_the_fits_whose_bands_include_scatter():
+    from whisper_cbpf import plot_ppc
+    lc, res = _ppc_setup()
+    r = _with_scatter(res, 0.3, "flux")
+    for kw in (dict(panel_by="band"), dict(panel_by="method"), dict(layout="offset")):
+        axes = plot_ppc({"nosig": res, "sig": r}, lc, bands=["g"], **kw)
+        texts = _key_texts(np.ravel(axes)[0].figure)
+        assert r"68 % ($\oplus\,\sigma$: sig)" in texts, kw
+        assert not any("model $\\oplus" in t for t in texts), kw
+        plt.close(np.ravel(axes)[0].figure)
+
+
+def test_flux_noise_below_zero_keeps_the_band_and_the_difference_scale():
+    """Flux-space scatter can put replicates at <= 0 Jy: the magnitude edge runs off the axis,
+    the log-flux band keeps its bright edge, and the difference panel keeps a sane range."""
+    from whisper_cbpf import plot_ppc
+    from whisper_cbpf.plotting import _fit_scatter, _ppc_draws, _ppc_quantiles
+    lc, res = _ppc_setup()
+    r, r2 = _with_scatter(res, 0.3, "flux"), _with_scatter(res, 0.25, "flux")
+    tg = np.array([0.1, 15.0])
+    med, ((lo, hi),) = _ppc_quantiles(_ppc_draws(r, None, tg, ["g"], 100, 0,
+                                                 _fit_scatter(r, lc, None))["g"],
+                                      "apparent_mag", [95.0])
+    assert np.isnan(hi[0]) and np.isfinite(lo[0]) and lo[0] < med[0]   # no flux: no faint mag
+    assert np.all(np.isfinite([lo[1], hi[1]])) and lo[1] < med[1] < hi[1]
+    axes = plot_ppc({"a": r, "b": r2}, lc, bands=["g"], panel_by="band")
+    fig = np.ravel(axes)[0].figure
+    dax = fig.axes[1]                                   # the difference panel under band g
+    assert max(abs(v) for v in dax.get_ylim()) < 10.0
+    main = fig.axes[0]
+    assert max(main.get_ylim()) - min(main.get_ylim()) < 15.0      # the off-axis edge stays off
+    plt.close(fig)
+    ax = plot_ppc(r, lc, layout="offset", quantity="flux")[0, 0]
+    fills = _fills(ax)
+    xs = np.concatenate([p.vertices[:, 0] for f in fills for p in f.get_paths()])
+    assert xs.min() < 0.5                               # the band starts with the data (t = 0.1)
+    plt.close(ax.figure)

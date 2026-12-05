@@ -132,7 +132,9 @@ survey measures: `l0`, `t_0_turn`, `vej`, `temperature_floor` and `t_exp` tightl
 ejecta mass and opacities (`mej`, `kappa`, `kappa_gamma`) through their combination.
 
 ```{figure} /_static/figures/simulation_ppc.png
-The fitted model over the simulated data; triangles are upper limits.
+The fitted model over the simulated data and their 1σ error bars; triangles are upper limits.
+The fit has no scatter term, so the bands are the model curve's own 68/95 % intervals: with
+about 40 detections per band they are narrower than the line.
 ```
 
 ```{figure} /_static/figures/simulation_corner.png
