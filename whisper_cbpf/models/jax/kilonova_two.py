@@ -134,7 +134,8 @@ def bolometric_multi(t_src_s, mej, vej, kappa, temperature_floor,
 
     ``mej, vej, kappa, temperature_floor`` are ``(n_comp,)``. A plain vmap over the one-component
     core, so it generalises to N components for free. ``arnett_prefactor`` is per the
-    one-component core (None = its ARNETT_PREFACTOR default = redback's 1.0; see kilonova.py) --
+    one-component core (None = its ARNETT_PREFACTOR default, 2.0 = Villar+2017; 1.0 reproduces
+    redback <= 1.20; see kilonova.py) --
     passed OUTSIDE the vmap because it is a trace-time python float, not a traced value.
     ``time_grid`` is the one-component core's too, shared by every component: redback 1.20's
     grid depends on the epochs only, so the sum of one-component redback calls solves each

@@ -1947,7 +1947,7 @@ Every photometric factory below takes `redshift=None, dl_cm=None` (required unle
 free), `free=["t_exp", "redshift"]` and `redshift_prior=`: the explosion (merger) time and the
 redshift as traced parameters ([A2](#free-explosion-time-and-redshift-jax-factories)).
 
-- **`kilonova_model(band_names, redshift=None, dl_cm=None, *, name='kilonova_one_jax', n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law='f99', temperature_floor=None, mag_floor=40.0, t_exp_days=0.0, filter_set=None, arnett_prefactor=1.0, time_grid='auto', band_aliases=None, default_system=None, free=None, prior=None, redshift_prior=None)`**  
+- **`kilonova_model(band_names, redshift=None, dl_cm=None, *, name='kilonova_one_jax', n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law='f99', temperature_floor=None, mag_floor=40.0, t_exp_days=0.0, filter_set=None, arnett_prefactor=2.0, time_grid='auto', band_aliases=None, default_system=None, free=None, prior=None, redshift_prior=None)`**  
   Bind dataset context to the one-component JAX kilonova and return a whisper ``Model``. **Band
   integral (every factory):** `filter_set=None, n_wave=None` is Gauss-16 per band (§4b); pass a
   `FilterSet` (the one a CPU model uses, to compute the same integral) or a `make_filter_set` dict
@@ -1959,13 +1959,18 @@ redshift as traced parameters ([A2](#free-explosion-time-and-redshift-jax-factor
   string → index map. Both it and `predict` go through one core jitted at factory time.
   `time_grid='auto'` is redback's 500-node grid with nothing free and the converged quadrature when
   anything is free; `prior=` overrides the default distributions per parameter.
+  `arnett_prefactor=2.0` (default, also in the two- and three-component factories) is the Arnett
+  (1982) / Villar et al. (2017) diffusion normalisation, which is what redback >= 1.21 computes;
+  `arnett_prefactor=1.0` is an explicit opt-in that reproduces redback <= 1.20 and whisper ≤ 0.3,
+  0.7526 mag fainter in bolometric (`kilonova.redback_arnett_prefactor()` names the installed
+  redback's value).
 - **`register_kilonova(band_names, redshift=None, dl_cm=None, *, name='kilonova_one_jax', **kwargs)`**  
   Build a kilonova ``Model`` for this dataset and register it under ``name``.
-- **`kilonova_two_model(band_names, redshift=None, dl_cm=None, *, name='kilonova_two_jax', n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law='f99', mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None, time_grid='auto', band_aliases=None, default_system=None, free=None, redshift_prior=None)`**  
+- **`kilonova_two_model(band_names, redshift=None, dl_cm=None, *, name='kilonova_two_jax', n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law='f99', mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None, time_grid='auto', band_aliases=None, default_system=None, free=None, redshift_prior=None, arnett_prefactor=2.0)`**  
   The blue + red kilonova (Villar et al. 2017 priors with disjoint opacity corridors;
   `prior=Prior({"t_exp": ...})` alone keeps them). `register_kilonova_two(band_names, redshift=None,
   dl_cm=None, *, name='kilonova_two_jax', **kwargs)` builds and registers it.
-- **`kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name='kilonova_three_jax', n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law='f99', mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None, time_grid='auto', band_aliases=None, default_system=None, free=None, redshift_prior=None)`**  
+- **`kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name='kilonova_three_jax', n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law='f99', mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None, time_grid='auto', band_aliases=None, default_system=None, free=None, redshift_prior=None, arnett_prefactor=2.0)`**  
   Blue + purple + red. `register_kilonova_three(band_names, redshift=None, dl_cm=None, *,
   name='kilonova_three_jax', **kwargs)` builds and registers it.
 - **`tde_model(band_names, redshift=None, dl_cm=None, *, name=None, rise='gaussian', n_wave=None, n_time=None, f_debris=1.0, xi=1.0, n_pre=100, pin=None, prior=None, mag_floor=40.0, dilation=True, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law='f99', filter_set=None, band_aliases=None, default_system=None, t_exp_days=0.0, constraint='corrected', free=None, redshift_prior=None, **engine_kwargs)`**  
@@ -2348,7 +2353,7 @@ A sampler that probes far outside the prior box must clamp `theta` into it befor
 Physics implementations. Bind them to a dataset with the factories above rather than calling
 them directly unless you know what you are doing.
 
-**Kilonova (one component)** — `whisper_cbpf.models.jax.kilonova` (15 public functions)
+**Kilonova (one component)** — `whisper_cbpf.models.jax.kilonova` (16 public functions)
 
 - `ab_magnitude(*args, **kwargs)` — AB magnitude in the band given by band_idx, for each observation.
 - `ab_weights(lam, trans)` — Photon-counting AB weights: w = T(lam)/lam * dlam, norm = 3631Jy*sum(w).
@@ -2362,6 +2367,7 @@ them directly unless you know what you are doing.
 - `flux_density_mjy(*args, **kwargs)` — Flux density in mJy at observer-frame frequencies nu_obs_hz.
 - `make_filter_set(band_names, lam_min=1000.0, lam_max=30000.0, n_wave=5000)` — Export sncosmo bandpasses to plain arrays. Run ONCE, offline, then save. (Re-exported from `whisper_cbpf.synphot.grid_rule`, like `ab_weights`; the factories default to `synphot.gauss_rule` instead, see §4b.)
 - `pre_explosion(t_src_s)` — Boolean mask, True where the model returns identically zero flux.
+- `redback_arnett_prefactor()` — The ``arnett_prefactor`` that reproduces the INSTALLED redback's kilonova diffusion kernel: 1.0 for redback <= 1.20, 2.0 (the default) for >= 1.21, None without redback.
 - `redback_time_grid(t_src_s, t_min=0.01, t_max=7000000.0, dense_resolution=500)` — The source-frame grid [s] redback 1.20's ``one_component_kilonova_model`` solves on. Pass it as ``time_grid=`` to ``bolometric``/``flux_density_mjy``/``ab_magnitude``; the kilonova factories do by default (``time_grid='redback'``).
 - `source_time_s(t_obs_days, redshift, t_exp_days=0.0)` — Observer-frame days -> source-frame seconds SINCE EXPLOSION.
 - `thermalisation_coeffs(mej, vej)` — Barnes+2016 (a, b, d). redback/utils.py:1168.

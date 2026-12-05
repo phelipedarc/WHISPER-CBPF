@@ -609,7 +609,7 @@ class _KilonovaOnePredict(_PhotometricPredict):
 def kilonova_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_one_jax",
                    n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1, law="f99",
                    temperature_floor=None, mag_floor=40.0, t_exp_days=0.0, filter_set=None,
-                   arnett_prefactor=1.0, time_grid="auto", band_aliases=None,
+                   arnett_prefactor=2.0, time_grid="auto", band_aliases=None,
                    default_system=None, free=None, prior=None, redshift_prior=None):
     """Bind dataset context to the one-component JAX kilonova and return a whisper ``Model``.
 
@@ -654,13 +654,12 @@ def kilonova_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_one_
     default_system : str or None
         The survey bare letters in ``band_names`` are read in (default: the session's, LSST).
     arnett_prefactor : float
-        1.0 (default) reproduces redback <= 1.20, whose diffusion kernel integrates to 1/2 rather than 1
-        -- a uniform 0.7526 mag too faint relative to the standard Arnett solution (measured:
-        L/L_in -> 0.500055 at t = 100 t_diff, where it must -> 1). 2.0 selects Arnett 1982 /
-        Villar+2017 -- and redback >= 1.21, which restored the factor (commit ac49bf30).
-        ``kilonova.redback_arnett_prefactor()`` names the value for the installed redback.
-        **The default is redback 1.20's, by project rule: parity with redback outweighs the
-        correction.** See kilonova.py's ARNETT_PREFACTOR block for the full measurement.
+        2.0 (default): the Arnett (1982) / Villar+2017 diffusion normalisation, whose kernel
+        integrates to 1 (L -> L_in at late times), and what redback >= 1.21 computes. 1.0 is an
+        explicit opt-in that reproduces redback <= 1.20 and whisper_cbpf <= 0.3, whose kernel
+        integrated to 1/2 -- 0.7526 mag fainter in bolometric; redback fixed it in 1.21.0
+        (commit ac49bf30). ``kilonova.redback_arnett_prefactor()`` names the installed
+        redback's value. See kilonova.py's ARNETT_PREFACTOR block for the measurement.
     time_grid : {"auto", "redback", None}
         ``"redback"`` solves the diffusion on redback 1.20's own time grid for these epochs
         (``kilonova.redback_time_grid``: 500 nodes, dense around the data) and interpolates the
@@ -810,7 +809,7 @@ class _KilonovaMultiPredict(_PhotometricPredict):
 
     def __init__(self, name, params, band_index, *, n_components, weights, norms, lam,
                  redshift, dl_cm, t_exp_days, mag_floor, time_grid, free=(), host_ext=None,
-                 arnett_prefactor=1.0):
+                 arnett_prefactor=2.0):
         super().__init__(name, params, band_index)
         self.free = tuple(free)
         self.n_components = int(n_components)
@@ -912,7 +911,7 @@ def kilonova_two_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_
                        n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1,
                        law="f99", mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None,
                        time_grid="auto", band_aliases=None, default_system=None, free=None,
-                       redshift_prior=None, arnett_prefactor=1.0):
+                       redshift_prior=None, arnett_prefactor=2.0):
     """Bind dataset context to the TWO-component JAX kilonova and return a whisper ``Model``.
 
     The two-component sibling of :func:`kilonova_model`, built the same way and for the same reason:
@@ -945,9 +944,9 @@ def kilonova_two_model(band_names, redshift=None, dl_cm=None, *, name="kilonova_
     ``free`` and ``redshift_prior`` are :func:`kilonova_model`'s (fit ``t_exp`` and/or the
     redshift; ``prior=Prior({"t_exp": ...})`` keeps the default for the other parameters).
 
-    ``arnett_prefactor`` is :func:`kilonova_model`'s, applied to each component: 1.0 (default)
-    is redback <= 1.20, 2.0 is redback >= 1.21 (``kilonova.redback_arnett_prefactor()`` names
-    the installed one).
+    ``arnett_prefactor`` is :func:`kilonova_model`'s, applied to each component: 2.0 (default)
+    is Villar+2017 and redback >= 1.21; 1.0 is an explicit opt-in that reproduces redback
+    <= 1.20.
 
     ``Model.param_aliases`` maps the names onto redback's (``mej_blue`` -> ``mej_1`` ...
     ``kappa_red`` -> ``kappa_2``), the names ``two_component_kilonova`` and the redback adapter
@@ -1041,7 +1040,7 @@ def kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name="kilonov
                          n_wave=None, ebv_mw=None, ebv_host=None, r_v_mw=3.1, r_v_host=3.1,
                          law="f99", mag_floor=40.0, t_exp_days=0.0, filter_set=None, prior=None,
                          time_grid="auto", band_aliases=None, default_system=None, free=None,
-                         redshift_prior=None, arnett_prefactor=1.0):
+                         redshift_prior=None, arnett_prefactor=2.0):
     """Bind dataset context to the THREE-component JAX kilonova and return a whisper ``Model``.
 
     Villar+2017's blue + purple + red decomposition. The physics is unchanged from two components --
@@ -1057,8 +1056,8 @@ def kilonova_three_model(band_names, redshift=None, dl_cm=None, *, name="kilonov
     Villar+2017's fixed 0.5 / 3 / 10 cm^2 g^-1 -- so the components cannot be relabelled and the
     posterior has no mirror modes to average over.
 
-    ``arnett_prefactor`` is :func:`kilonova_model`'s, applied to each component (1.0 = redback
-    <= 1.20, the default; 2.0 = redback >= 1.21).
+    ``arnett_prefactor`` is :func:`kilonova_model`'s, applied to each component (2.0, the
+    default, = Villar+2017 = redback >= 1.21; 1.0, opt-in, = redback <= 1.20).
 
     ``sigma``, Villar's white-noise term, is NOT a model parameter: it belongs to the likelihood.
     Fit it with ``likelihood="scatter"`` (see :class:`GaussianLikelihoodWithScatter`) rather than by

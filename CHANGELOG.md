@@ -14,6 +14,15 @@ functions, the default numbers of `tde_fallback` and `tde_mosfit`, and the defau
 prior of a free `t_exp` all change.
 
 ### Added
+- **`tests/test_kilonova_villar2017_equations.py`**: the one-component kilonova checked equation by
+  equation (r-process heating, Barnes et al. 2016 thermalisation, diffusion time, Arnett diffusion,
+  temperature-floor photosphere, blackbody SED) against Villar et al. 2017 and the MOSFiT code that
+  produced its numbers, with references written independently in NumPy/SciPy (105 checks). The
+  paper's printed typos (eq. 3 without `2/t_d²`, β = 13.4, σ_SB²) and the γ-ray trapping that
+  whisper and redback assume but MOSFiT does not are documented in `docs/PORTING_NOTES.md` §6.5.
+  One strict `xfail` records a prior finding: below `vej` ≈ 0.025c the extrapolated Barnes–Kasen
+  coefficient `a` turns negative and `ε_th` grows without bound, on 1.65 % of the red and purple
+  `villar_prior` boxes (floor 0.01c; MOSFiT's is 0.0334c).
 - **`ABC_time_prior=True`** in `wp.fit` and `wp.compare` (budget in `ABC_time_prior_kwargs`), and
   the helper **`wp.abc_time_prior(lc, model, prior=None, ...)`** (module
   `whisper_cbpf.samplers.abc_window`), which returns the window and a record. Before the fit,
@@ -233,6 +242,29 @@ prior of a free `t_exp` all change.
   earlier run, load about 13): 9.76 → 6.67 ms and 8.64 → 5.68 ms.
 
 ### Changed
+- **README "Your first fit" fits the one-component kilonova** (`register_kilonova`, AT2017GFO
+  g r i, 0–10 d, CPU `mcmc`) instead of `bazin`, with its measured medians and convergence.
+- **`docs/MODEL_COMPARISON.md` §3–4 re-measured** with the Villar default (one RTX A6000, AT2017GFO
+  g, 53 points). The two-component blue mass and opacity now agree with Villar's AT2017GFO solution
+  (0.023 M☉, κ ≈ 0.5). Two components still beat one (ΔAIC 76.0). Three against two is now ΔAIC
+  −0.9, ΔBIC +7.0, so BIC still prefers two.
+- **`notebooks/06_jax_physical_models.ipynb` re-executed** with the Villar default: its kilonova
+  light curves are brighter and its printed kilonova gradients changed (`d(sum flux)/d(mej)`
+  9.76e-3 → 2.84e-2). The run also refreshed the version line and the supernova model list, which
+  were out of date.
+- **The JAX kilonova's diffusion normalisation is Arnett (1982) / Villar et al. (2017) by default
+  (`arnett_prefactor=2.0`)**, in `kilonova_model`, `kilonova_two_model`, `kilonova_three_model` and
+  every function of `models.jax.kilonova` and `models.jax.kilonova_two`. The old default (1.0)
+  reproduced redback ≤ 1.20, whose diffusion kernel integrates to 1/2 (`L → L_in/2` at late
+  times); redback 1.21.0 fixed that (commit `ac49bf30`). Light curves are **~0.75 mag (2.5 log₁₀ 2
+  = 0.7526) brighter in bolometric** than before; in a band, 0.7526 mag once the photosphere is at
+  its temperature floor and 0.64–1.73 mag before it (LSST gri, `mej = 0.03, vej = 0.2, κ = 3`), so
+  inferred `mej` and `kappa` move too. **`arnett_prefactor=1.0` restores the old kernel** (redback
+  ≤ 1.20); `kilonova.redback_arnett_prefactor()` names the installed redback's value. Against
+  redback 1.21 the default agrees to 4.5e-10 mag. `kilonova_two_model` and `kilonova_three_model`
+  take `arnett_prefactor` for the first time. The `kilonova_one_component.npz` golden stays
+  redback 1.15.1 (its overflow-to-NaN draws are tested) and is compared with the explicit
+  `arnett_prefactor=1.0`. `kilonova_metzger` is unchanged.
 - **`tde_analytical`: the default prior has `kappa` LogUniform(0.05, 100) instead of redback's
   Uniform(0.05, 100)**, a deliberate difference from redback (docs/PORTING_NOTES.md,
   "`tde_analytical`: one deliberate prior difference"). The bounds are read from redback's prior

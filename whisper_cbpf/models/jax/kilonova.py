@@ -179,45 +179,40 @@ _GLX_I, _GLW_I = np.polynomial.legendre.leggauss(256)      # inner, in log t'
 GL_XI = 0.5 * (_GLX_I + 1.0)
 GL_WI = 0.5 * _GLW_I
 
-# --- diffusion normalisation (redback's, and the standard Arnett one) --------------------
-# redback's kilonova writes the diffusion integral with a prefactor of 1/td^2:
+# --- diffusion normalisation: Arnett (1982) / Villar+2017, the default ------------------------
+# The diffusion integral of the one-component kilonova is Arnett's,
 #
-#     L(t) = exp(-t^2/td^2)/td * cumtrapz[ f(t') (t'/td) exp(t'^2/td^2) ]      (redback)
+#     L(t) = (2/td^2) exp(-t^2/td^2) int_0^t f(t') t' exp(t'^2/td^2) dt'
 #
-# Arnett (1982), Chatzopoulos+2012 eq. 3 and Villar+2017 all carry 2/td^2. The factor matters
-# and it is not subtle: substituting u = (t^2 - t'^2)/td^2 gives
+# with the 2/td^2 that Arnett (1982), Chatzopoulos+2012 eq. 3 and Villar+2017 all carry. Its kernel
+# integrates to 1 -- substituting u = (t^2 - t'^2)/td^2, int_0^inf (2t'/td^2) exp(-u) dt' = 1 -- so
+# at late times, when a slowly varying heating rate means every deposited erg escapes, L -> L_in.
 #
-#     int_0^inf (t'/td^2) exp(-(t^2 - t'^2)/td^2) dt'  =  1/2
+# THE DEFAULT IS arnett_prefactor = 2.0 = Villar+2017 = redback >= 1.21. redback <= 1.20 wrote the
+# prefactor as 1/td^2 (`0.5 * np.diff(time) * inverse_tdiff_squared` in
+# `_kilonova_diffusion_luminosity`), so its kernel integrated to 1/2 and its L converged to L_in/2:
+# measured on this module at t = 100 t_diff, **L/L_in = 0.500055** with 1.0 and 1.0001 with 2.0.
+# That was a bug, and redback 1.21.0 fixed it (commit ac49bf30, "Correct simple kilonova
+# diffusion normalization", for the one-component and the Rosswog-heating kilonovae that share
+# the kernel). With 2.0 this module equals redback 1.21 to 4.5e-10 mag (LSST gri, 0.3-12 d,
+# z = 0.051); with 1.0 it equals redback <= 1.20 to the same 4.5e-10 mag.
 #
-# so redback's diffusion kernel integrates to 1/2 rather than 1, and at late times -- where a
-# slowly varying heating rate means all deposited energy escapes and L must approach L_in --
-# it converges to L_in/2 instead. Measured on this module at t = 100 t_diff: **L/L_in =
-# 0.500055**. Against a direct evaluation of the standard Arnett integral at t = 0.3, 0.5, 1,
-# 3 and 10 t_diff for two parameter sets: **0.499994 - 0.500000**. The observable consequence
-# is a uniform 2.5*log10(2) = **0.7526 mag** too faint in bolometric, T low by 2^0.25 on the
-# hot branch and R_phot low by sqrt(2) on the floored branch, which biases every inferred mej
-# and kappa. It is not a corner case and no prior excludes it.
+# Against the old 1.0, the default is 2.5 log10(2) = **0.7526 mag brighter in bolometric**: T is
+# higher by 2^0.25 on the hot branch (a chromatic 0.64-1.73 mag in a band, largest in the blue)
+# and R_phot larger by sqrt(2) on the floored branch (exactly 0.7526 mag in every band there).
+# Every inferred mej and kappa moves with it. whisper_cbpf <= 0.3 used 1.0 by default.
 #
-# THE DEFAULT IS REDBACK'S, BY PROJECT RULE: these ports exist so a redback-vs-whisper_cbpf
-# (JAX port) comparison is apples to apples, and correcting the physics unilaterally would
-# break parity with every kilonova fit already run. `arnett_prefactor=2.0` selects the standard
-# Arnett normalisation for anyone who wants it, and is threaded through every entry point
-# including the N-component model and the whisper factory.
+# `arnett_prefactor=1.0` is kept as an explicit OPT-IN, only to reproduce redback <= 1.20 or a
+# fit made with whisper_cbpf <= 0.3; `redback_arnett_prefactor()` names the value of the
+# installed redback. The flag reaches every entry point: `bolometric`, `flux_density_mjy`,
+# `ab_magnitude`, the N-component functions of `kilonova_two`, and the `kilonova_model`,
+# `kilonova_two_model` and `kilonova_three_model` factories. (`kilonova_metzger` solves its own
+# per-shell diffusion and is not affected.)
 #
-# The switch is a PYTHON float compared at TRACE time, not a traced multiply, so the default
-# path compiles to byte-identical HLO -- the same discipline the extinction terms use with
-# their None sentinel.
-#
-# REDBACK 1.21 CHANGED THIS. redback 1.21.0 (commit ac49bf30, "Correct simple kilonova diffusion
-# normalization") dropped the 0.5 from `_kilonova_diffusion_luminosity`: its one-component
-# kilonova (and the Rosswog-heating kilonovae that share the kernel) now carries Arnett's 2/td^2,
-# i.e. it equals arnett_prefactor=2.0 here, to 4.5e-10 mag (lsst gri, 0.3-12 d, z = 0.051).
-# redback <= 1.20 is arnett_prefactor=1.0, to the same 4.5e-10 mag. The default below stays
-# 1.0 -- redback 1.20, the version this port was written against -- so installing redback 1.21
-# does not silently move every kilonova fit by 0.75 mag (bolometric; 0.64-1.73 mag in a band,
-# chromatic on the hot branch). `redback_arnett_prefactor()` names the value that reproduces
-# the INSTALLED redback, and the parity tests compare against that.
-ARNETT_PREFACTOR = 1.0            # 1.0 = redback <= 1.20; 2.0 = redback >= 1.21 = Arnett/Villar
+# The switch is a PYTHON float compared at TRACE time, not a traced multiply: with 1.0 no
+# multiply is emitted at all, the same discipline the extinction terms use with their None
+# sentinel.
+ARNETT_PREFACTOR = 2.0            # 2.0 = Arnett / Villar+2017 = redback >= 1.21; 1.0 = redback <= 1.20
 
 
 def redback_arnett_prefactor():
@@ -810,10 +805,11 @@ def bolometric(t_src_s, mej, vej, kappa, temperature_floor=4000.0, *,
     kappa   : grey opacity, cm^2/g
     temperature_floor : K. May be traced (fittable); enters through r_floor and the
               free-expansion / floor switch below.
-    arnett_prefactor : 1.0 (default, = redback) or 2.0 (= Arnett 1982 / Villar+2017).
-              redback's diffusion kernel integrates to 1/2, so its L is a uniform factor 2
-              -- 0.7526 mag -- below the standard Arnett solution. See ARNETT_PREFACTOR for
-              the measurement. Must be a PYTHON float: it is compared at trace time.
+    arnett_prefactor : 2.0 (default, = Arnett 1982 / Villar+2017 = redback >= 1.21) or 1.0,
+              an explicit opt-in that reproduces redback <= 1.20, whose diffusion kernel
+              integrated to 1/2: its L is a uniform factor 2 -- 0.7526 mag -- fainter. See
+              ARNETT_PREFACTOR for the measurement. Must be a PYTHON float: it is compared at
+              trace time.
     time_grid : None (default here) or a source-frame grid in seconds, from
               :func:`redback_time_grid`. None evaluates the diffusion integral with identity 6's
               quadrature, converged at every epoch. A grid reproduces redback 1.20 instead: its
@@ -899,8 +895,8 @@ def bolometric(t_src_s, mej, vej, kappa, temperature_floor=4000.0, *,
 
 def _arnett_rescaled(lum, arnett_prefactor):
     """``L`` times ``arnett_prefactor``, shared by both diffusion paths of :func:`bolometric`."""
-    # See ARNETT_PREFACTOR. Compared at trace time: at the default the multiply is not emitted
-    # and the graph is byte-identical to the version that had no flag.
+    # See ARNETT_PREFACTOR. Compared at trace time: with 1.0 (redback <= 1.20) no multiply is
+    # emitted at all.
     if arnett_prefactor != 1.0:
         lum = arnett_prefactor * lum
     return lum

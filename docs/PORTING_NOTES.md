@@ -402,7 +402,9 @@ float32 path usable.
    `exp(t'²/td²)` overflows float64 once `t' > 26.6 td`, giving `inf * 0 = NaN`. Folding the
    constant prefactor inside the integral gives `1/td ∫ f(t') (t'/td) exp(−(t² − t'²)/td²) dt'`.
    Expanding `cumulative_trapezoid` and distributing the prefactor reproduces redback's *discrete*
-   sum term by term, so the quadrature is identical.
+   sum term by term, so the quadrature is identical. That prefactor is redback ≤ 1.20's, whose
+   kernel integrates to 1/2; the default here is Arnett's 2/td² (Villar et al. 2017, redback ≥
+   1.21), see [§6.4](#64-the-kilonova-diffusion-normalisation-redback-121-arnett--villar-2017).
 
 3. **Planck denominator.** redback's `_inverse_expm1` split at argument > 50, reproduced exactly.
 
@@ -784,7 +786,8 @@ preset tables keyed `"1.12"`, `"1.15"`, `"1.20"`, and
 `whisper_cbpf.models.redback_adapter.installed_redback_preset()` names the key of the installed
 redback by reading its source (without importing it), or `None` when redback is absent. The TDE's
 default `n_time` follows it (the latest release when redback is absent); the supernova and kilonova
-defaults are 1.20's whatever is installed.
+grids are 1.20's whatever is installed. redback 1.21 also changed the kilonova *normalisation*
+([§6.4](#64-the-kilonova-diffusion-normalisation-redback-121-arnett--villar-2017)).
 
 ### 6.1 The TDE grid: `n_time` 5000 vs 500
 
@@ -902,6 +905,78 @@ tried, and with `dilation=True` it agrees. `dilation=False` exists only to repro
 bit for bit, and reproducing it means reproducing the missing correction — worth
 `2.5 log₁₀(1+z)` = 0.011 mag at z = 0.01, 0.053 at z = 0.05, 0.43 at z = 0.5. Use it to check a
 port, not to fit.
+
+### 6.4 The kilonova diffusion normalisation: redback 1.21, Arnett / Villar 2017
+
+redback ≤ 1.20 wrote the one-component kilonova's diffusion integral with a prefactor of `1/td²`
+(`0.5 * np.diff(time) * inverse_tdiff_squared` in `_kilonova_diffusion_luminosity`). Its kernel
+integrates to 1/2, so at late times, when every deposited erg escapes, `L → L_in/2` instead of
+`L_in`: measured `L/L_in = 0.500055` at `t = 100 t_diff`. Arnett (1982), Chatzopoulos et al. (2012)
+and Villar et al. (2017) carry `2/td²`. redback 1.21.0 fixed it (commit `ac49bf30`, "Correct simple
+kilonova diffusion normalization"; the Rosswog-heating kilonovae share the kernel).
+
+| normalisation | `arnett_prefactor` | bolometric |
+|---|---|---|
+| Arnett / Villar 2017, redback ≥ 1.21 — **the default** | 2.0 | 0.7526 mag brighter |
+| redback ≤ 1.20, whisper ≤ 0.3 — explicit opt-in | 1.0 | |
+
+In a band the difference is exactly 2.5 log₁₀ 2 = 0.7526 mag once the photosphere sits at its
+temperature floor, and chromatic before that (T rises by 2^¼): 0.64–1.73 mag in LSST gri at 0.3–12 d
+for `mej = 0.03, vej = 0.2, κ = 3, T_floor = 3000 K`. With 2.0 the port equals redback 1.21 to
+4.5e-10 mag; with 1.0 it equals redback 1.20 to the same. The flag reaches `kilonova_model`,
+`kilonova_two_model`, `kilonova_three_model` and every function of `kilonova` and `kilonova_two`;
+`kilonova.redback_arnett_prefactor()` names the installed redback's value, and
+`test_arnett_prefactor_pins_redback_1_20_and_1_21_kernels` holds both versions. `kilonova_metzger`
+solves its own per-shell diffusion and is unaffected.
+
+### 6.5 The one-component kilonova against Villar et al. (2017), equation by equation
+
+`tests/test_kilonova_villar2017_equations.py` checks every equation of the model against Villar et
+al. 2017 (ApJL 851, L21, §3, eqs. 1–5, from the arXiv v2 LaTeX source) and against the MOSFiT code
+that produced the paper's numbers (`engines/rprocess.py`, `transforms/diffusion.py`,
+`photospheres/temperature_floor.py`, `models/kilonova/parameters.json`). Every reference is written
+from the equations in NumPy/SciPy. None calls the port's helpers. 105 checks pass.
+
+| equation | the port's | checked against | agreement |
+|---|---|---|---|
+| (1) `L_in = 4e18 M [0.5 − arctan((t−t0)/σ)/π]^1.3`, t0 = 1.3 s, σ = 0.11 s | `_heating` | eq. 1 in extended precision, 10 ms–100 d | 1e-9 rel.; slope −1.3 in ln(t − t0) to 1e-8 |
+| (2) `ε_th = 0.36 [e^(−at) + ln(1+2bt^d)/(2bt^d)]`, t in days | `thermalisation_coeffs`, `_heating` | MOSFiT's `RegularGridInterpolator` on Barnes+2016 Table 1, 64 (M, v) incl. extrapolation | 1e-10; `ε → 0.72` at t → 0 |
+| `t_d = √(2κM/(βvc))`, β = 13.7 | `TDIFF_CONST` | MOSFiT's `DIFF_CONST` | 1e-13 |
+| (3) Arnett diffusion, `2/t_d²` | `bolometric` | the equivalent ODE `dL/dt = (2t/t_d²)(f − L)` (LSODA, rtol 1e-11), which matches a direct adaptive quad to 4e-11 | ≤ 1.6e-5 (≤ 1.7e-5 mag, largest before 0.5 d) |
+| Arnett's rule `L_peak = f(t_peak)` | `bolometric` | exact property of (3) | 3e-5; `f/2` with `arnett_prefactor=1.0` |
+| (4)–(5) temperature-floor photosphere | `_photosphere` | MOSFiT's `TemperatureFloor` | 1e-9; `L = 4πR²σT⁴` on both branches |
+| blackbody SED | `_flux_nu` | `(1+z) π B_ν(ν(1+z), T) R²/d_L²`; `4πd_L² ∫F_ν dν = L` | 1e-8; 1e-6 |
+
+**Where the printed paper and its code differ, the code is followed.** All three are typos in the
+paper, and MOSFiT is what produced its numbers:
+
+- Eq. 3 is printed without a prefactor, which does not even have units of luminosity. MOSFiT
+  multiplies by `2/t_d²`, which is [§6.4](#64-the-kilonova-diffusion-normalisation-redback-121-arnett--villar-2017)'s
+  default.
+- β is printed as 13.4. MOSFiT, redback and the port use 13.7; 13.4 would lengthen `t_d` by 1.1 %.
+- Eqs. 4–5 print σ_SB² inside the hot-branch temperature. MOSFiT uses σ_SB.
+
+**One physical assumption differs from MOSFiT, deliberately, as in redback: full γ-ray
+trapping.** MOSFiT multiplies eq. 3 by `1 − exp(−A/t²)`, with `A = 3κ_γM/(4πv²)` and κ_γ = 100 cm²
+g⁻¹. Inside the one-component prior this is below 0.1 % before 10 d, except at its fast, light
+corner. At `mej = 0.01, vej = 0.5` it removes 5.9 % of L at 10 d and 28 % at 15 d (0.06 and 0.36
+mag). Fits to late, fast, light ejecta therefore come out brighter than MOSFiT's.
+
+**One prior finding, not fixed here.** Barnes et al. (2016) tabulate (a, b, d) for v = 0.1–0.4c;
+outside that range they are extrapolated linearly, as in MOSFiT and redback. Over the one-component
+prior (`vej` 0.1–0.5) and the blue `villar_prior` box (0.03–0.40) a, b and d stay positive. In the
+red and purple `villar_prior` boxes, `vej` reaches down to 0.01c. Below about 0.025c the
+extrapolated `a` turns negative, so `ε_th` grows without bound: 547 at 30 d, against the physical
+ceiling of 0.72. That is 1.65 % of those boxes. MOSFiT's red and purple floor is 10⁴ km s⁻¹ =
+0.0334c, where all three coefficients stay positive. The test records this as a strict `xfail`, so
+it turns red once the floor is raised.
+
+**`villar_prior` is wider than what Villar ran.** In MOSFiT's `kilonova/parameters.json`, κ is fixed
+per component (0.5 / 3 / 10), `vej_blue` is U(0.200, 0.400)c, `vej_red` is U(0.033, 0.200)c,
+`vej_purple` is U(0.033, 0.334)c and `T` is LogU(100, 10⁴) K. `mej_blue` is U(10⁻³, 0.05), and the
+red and purple masses are *log*-uniform on (10⁻³, 0.1). The paper's text, by contrast, calls the
+mass priors flat. `villar_prior` frees κ in disjoint corridors and uses flat masses on (10⁻³, 0.1),
+`vej_blue` 0.03–0.40c, `vej_red` 0.01–0.30c and `T` 100–5000 K.
 
 ---
 

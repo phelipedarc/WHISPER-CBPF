@@ -460,15 +460,17 @@ for sampler, kwargs in runs:
     print(f"{sampler:26s} AIC={r.aic:9.2f} BIC={r.bic:9.2f} conv={r.info.get('converged')}")
 ```
 
-Measured on one NVIDIA GPU, 53 g-band points, `kilonova_two_jax`, float64, **default prior**:
+Measured on one NVIDIA RTX A6000, 53 g-band points, `kilonova_two_jax`, float64, **default prior**,
+with the default Arnett / Villar diffusion (`arnett_prefactor=2.0`; re-measured 2026-12-05, see
+[PORTING_NOTES §6.4](PORTING_NOTES.md#64-the-kilonova-diffusion-normalisation-redback-121-arnett--villar-2017)):
 
 | sampler | wall clock | AIC | BIC | `converged` |
 |---|---:|---:|---:|---|
-| `abc_gpu` | 15.1 s | 416.24 | 432.00 | n/a |
-| `abc_smc_gpu` | 15.9 s | 1489.51 | 1505.27 | n/a |
-| `emcee_jax` | 21.3 s | −30.64 | −14.88 | False |
-| `snpe` | 100.5 s | 52.26 | 68.02 | n/a |
-| `pymc_jax_gpu_vectorized` | 770.8 s | **−37.65** | **−21.89** | False |
+| `abc_gpu` | 7.0 s | 529.99 | 545.75 | n/a |
+| `abc_smc_gpu` | 13.6 s | 723.96 | 739.72 | n/a |
+| `emcee_jax` | 28.2 s | −43.25 | −27.49 | False |
+| `snpe` | 607.8 s | 9.70 | 25.46 | n/a |
+| `pymc_jax_gpu_vectorized` | 449.5 s | **−47.73** | **−31.97** | False |
 
 #### Do not read that table as a sampler ranking
 
@@ -481,19 +483,20 @@ AIC comes from whichever accepted draw happened to be best. Compare ABC with ABC
 **`converged=False` on both MCMC rows.** These budgets are sized to finish in minutes, not to
 converge. And you can see the cost directly:
 
-| parameter | `emcee_jax` | `pymc_jax_gpu_vectorized` |
-|---|---:|---:|
-| `mej_blue` | 0.0388 | 0.0461 |
-| `vej_blue` | 0.2882 | 0.3701 |
-| `kappa_blue` | 0.1886 | 0.2731 |
-| `temperature_floor_blue` | **4462** | **825** |
-| `mej_red` | 0.0477 | 0.0347 |
-| `vej_red` | 0.1326 | 0.2178 |
-| `kappa_red` | 1.6293 | 1.1921 |
-| `temperature_floor_red` | **520** | **3443** |
+| parameter | `emcee_jax` | `pymc_jax_gpu_vectorized` | Villar+2017 (2-comp., all bands) |
+|---|---:|---:|---:|
+| `mej_blue` | 0.0252 | 0.0228 | 0.023 |
+| `vej_blue` | 0.3678 | 0.3069 | 0.256 |
+| `kappa_blue` | 0.5265 | 0.4196 | 0.5 (fixed) |
+| `temperature_floor_blue` | **777** | **3391** | 3983 |
+| `mej_red` | **0.0148** | **0.0538** | 0.050 |
+| `vej_red` | 0.1790 | 0.2101 | 0.149 |
+| `kappa_red` | 2.5508 | 2.4892 | 3.65 |
+| `temperature_floor_red` | **642** | **2394** | 1151 |
 
-Masses and opacities agree to a few tens of percent. The **temperature floors do not** — they are
-almost exchanged between the two fits. Disjoint opacity corridors stop the *components* swapping,
+The blue mass and opacity agree between the two fits and with Villar's, from one band: the mass to
+10 %, κ ≈ 0.5. The **red mass and both temperature floors do not** — `emcee_jax` puts 3.6 times less mass
+in the red component, and the floors differ by factors of 4. Disjoint opacity corridors stop the *components* swapping,
 but they do not make every other direction unimodal, and neither chain has converged. This is what
 `converged=False` looks like from the outside, and it is why the flag is worth more than the AIC:
 raise the budget until it is `True` before quoting an interval.
@@ -507,12 +510,12 @@ is above its `Uniform(0.01, 0.03)` ceiling, so a fit inside it rails on both.
 
 Measured on this dataset, searching 400 random draws from each box:
 
-| prior | best χ² (53 points) | reduced χ² |
+| prior | best χ² (53 points) | χ² / 53 |
 |---|---:|---:|
-| redback's, both `kappa` U(1, 30) | 38450.8 | 725.5 |
-| Villar's, `kappa_blue` U(0.1, 1.0) | **1574.3** | **29.7** |
+| redback's, both `kappa` U(1, 30) | 15003.7 | 283.1 |
+| Villar's, `kappa_blue` U(0.1, 1.0) | **1444.2** | **27.2** |
 
-A factor of 24, and only the Villar box reaches the observed brightness. redback's prior is still
+A factor of 10, and only the Villar box comes close to the observed brightness. redback's prior is still
 available as `kilonova_two.default_prior()` — it is the right choice for one job only, an
 apples-to-apples comparison against redback itself:
 `kilonova_two_model(..., prior=kilonova_two.default_prior())`. Its names are redback's
@@ -520,8 +523,8 @@ apples-to-apples comparison against redback itself:
 
 #### Check whether the posterior is railed
 
-Look at where the medians sit relative to their bounds. Here `mej_red` comes back at 0.048 against a
-ceiling of 0.1 and `kappa_blue` at 0.19 against a floor of 0.1 — comfortable. If a median sits *on*
+Look at where the medians sit relative to their bounds. Here (`emcee_jax`) `mej_red` comes back at
+0.015 against a floor of 0.001 and `kappa_blue` at 0.53 against a floor of 0.1 — comfortable. If a median sits *on*
 a bound, the prior is setting it, not the data. Widen and refit, and say so in the paper: a
 posterior median on a prior edge is a result about your prior.
 
@@ -532,7 +535,8 @@ changes:
 
 ```python
 one   = wp.register_kilonova(["sdssg"], redshift=REDSHIFT, dl_cm=DL_CM, n_wave=300,
-                             band_aliases={"g": "sdssg"})
+                             band_aliases={"g": "sdssg"},
+                             prior=wp.Prior({"kappa": wp.Uniform(0.1, 30.0)}))   # see below
 three = wp.register_kilonova_three(["sdssg"], redshift=REDSHIFT, dl_cm=DL_CM, n_wave=300,
                                    band_aliases={"g": "sdssg"})
 
@@ -546,13 +550,14 @@ Measured:
 
 | model | k | AIC | BIC |
 |---|---:|---:|---:|
-| one-component | 4 | 26.93 | 34.81 |
-| **two-component** | 8 | **−30.64** | **−14.88** |
-| three-component | 12 | −23.14 | 0.50 |
+| one-component | 4 | 32.76 | 40.65 |
+| **two-component** | 8 | −43.25 | **−27.49** |
+| three-component | 12 | **−44.15** | −20.51 |
 
-**Two components win, and three do not.** ΔAIC = 57.6 for two over one — decisive, and worth the
-four extra parameters. But going to three *costs* 7.5 AIC and 15.4 BIC: the extra component buys no
-fit and is charged for anyway.
+**Two components win, and three do not.** ΔAIC = 76.0 for two over one — decisive, and worth the
+four extra parameters. Going to three gains 0.9 AIC, which is no evidence at all, and *costs* 7.0
+BIC: the extra component buys almost no fit and is charged for anyway. (One component, on this
+prior, also puts `vej` at 0.494 against its 0.5 ceiling.)
 
 That is not a contradiction of Villar+2017, which preferred three. They had UV through near-infrared
 coverage; this is **one band over ten days**. A purple component is distinguished from blue and red
@@ -562,9 +567,9 @@ criterion will tell you so if you ask it.
 
 #### Give every model a prior it can actually use
 
-The one-component number above is **26.93** because it was given `kappa` U(0.1, 30), spanning both
-regimes. On its own default prior — `kappa` U(1, 30) — the same fit returns **13673.37**, and ΔAIC
-against two components inflates from 57.6 to 13704, a factor of 238.
+The one-component number above is **32.76** because it was given `kappa` U(0.1, 30), spanning both
+regimes. On its own default prior — `kappa` U(1, 30) — the same fit rails on κ = 1 and returns
+**2919.84**, and ΔAIC against two components inflates from 76.0 to 2963, a factor of 39.
 
 **That is not a defect in the one-component model's prior.** A single component has nothing to be
 distinguished *from*, so it correctly gets the broad opacity range; disjoint corridors only make

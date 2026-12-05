@@ -62,22 +62,47 @@ on one GPU: [`docs/LSST_ALERTS.md`](docs/LSST_ALERTS.md).
 
 ## Your first fit
 
+A one-component kilonova (Villar et al. 2017) fitted to AT2017GFO, the kilonova of GW170817:
+
 ```python
+import jax; jax.config.update("jax_enable_x64", True)   # FIRST -- before any array exists
 import whisper_cbpf as wp
 
 # 1. Load a light curve. A CSV can be read straight from a URL (or a local path).
 url = "https://raw.githubusercontent.com/phelipedarc/WHISPER-CBPF/main/tests/data/at2017gfo.csv"
 lc = wp.load_lightcurve(url, redshift=0.0098)
-lc = lc.select_bands(["g"]).set_explosion_date(57982.529).select_time_window(0.0, 10.0)
-print(lc.n_points)          # 53
+lc = lc.select_bands(["g", "r", "i"]).set_explosion_date(57982.529).select_time_window(0.0, 10.0)
+print(lc.n_points)          # 210
 
-# 2. Fit a model.
-result = wp.fit(lc, "bazin", sampler="mcmc", space="magnitude", nsteps=2000, burnin=500, seed=0)
+# 2. Bind the kilonova to these bands and this distance, then fit it.
+kn = wp.register_kilonova(["g", "r", "i"], redshift=0.0098, dl_cm=1.23e26,
+                          default_system="sdss",                          # AT2017GFO's gri are SDSS
+                          prior=wp.Prior({"kappa": wp.Uniform(0.1, 30.0)}))
+result = wp.fit(lc, kn.name, sampler="mcmc", space="magnitude", nsteps=6000, burnin=1500, seed=0)
 
 # 3. Read the answer.
-print(result.summary["t0"]["median"])     # each parameter: median, mean, std, ci16, ci84
+print(result.summary["mej"]["median"])    # each parameter: median, mean, std, ci16, ci84
 print(result.diagnostics())               # every convergence check, pass or fail, and why
 ```
+
+The model's parameters are the ejecta mass `mej` (M☉), velocity `vej` (c), grey opacity `kappa`
+(cm² g⁻¹) and photospheric temperature floor `temperature_floor` (K). On a CPU (`jax` only, 133 s)
+every convergence check passes and the medians are
+
+| `mej` | `vej` | `kappa` | `temperature_floor` |
+|---|---|---|---|
+| 0.0412 [0.0410, 0.0414] | 0.401 [0.399, 0.403] | 0.951 [0.947, 0.954] | 3657 [3643, 3670] |
+
+- **The `kappa` prior is opened on purpose.** The default is redback's U(1, 30). AT2017GFO's early
+  blue light comes from lanthanide-poor ejecta (κ ≈ 0.5 in Villar's fits), so on the default prior
+  every draw sits on the floor κ = 1 and the diagnostics say so.
+- **One component is a compromise.** It leaves an rms residual of 0.36 mag (χ²/N = 95 on the quoted
+  errors), because AT2017GFO is blue early and red late. The two- and three-component models, and
+  how to decide between them, are in
+  [`docs/MODEL_COMPARISON.md`](docs/MODEL_COMPARISON.md#4-one-two-or-three-components).
+- **The diffusion is Arnett's, as in Villar et al. (2017) and redback ≥ 1.21.** whisper ≤ 0.3 and
+  redback ≤ 1.20 used a kernel half as bright. Pass `arnett_prefactor=1.0` to reproduce them; the
+  same parameters are then 0.92 mag off these data.
 
 > **One ordering rule that bites everyone.** Call `set_explosion_date` *before*
 > `select_time_window`. The window filters whatever `time` currently holds, so windowing first
@@ -204,6 +229,12 @@ The name of a component is cosmetic; **the opacity corridor is what makes it blu
 Keeping the corridors disjoint also means the components cannot swap labels, so the posterior has no
 mirror modes to average over. Villar's white-noise term `sigma` is a *likelihood* parameter, not a
 model one — fit it with `likelihood="scatter"`.
+
+These boxes are wider than the ones Villar ran in MOSFiT, which fixed κ and used, for example,
+`vej_red` U(0.033, 0.2)c. The red and purple `vej` floor of 0.01c is low enough that the
+Barnes–Kasen thermalisation, extrapolated below the table's 0.1c, becomes unphysical under about
+0.025c. Each equation of the model, checked against the paper and against MOSFiT, is in
+[`docs/PORTING_NOTES.md` §6.5](docs/PORTING_NOTES.md#65-the-one-component-kilonova-against-villar-et-al-2017-equation-by-equation).
 
 `float64` is **mandatory** for the TDE and every supernova — they raise at the first `predict`
 without it, rather than returning a wrong answer.

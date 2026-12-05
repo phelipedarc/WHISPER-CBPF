@@ -974,24 +974,27 @@ def test_unroll16_effect_stays_inside_the_documented_bound(n_time, claim_frac, c
 # =======================================================================================
 
 def test_arnett_default_path_is_elided_at_trace_time(tmp_path):
-    """K4 claims the default ``arnett_prefactor=1.0`` is byte-identical to code that never had
-    the flag -- "compared at trace time", so the multiply is never emitted.
+    """K4 claims the opt-in ``arnett_prefactor=1.0`` (redback <= 1.20) is byte-identical to
+    code that never had the flag -- "compared at trace time", so the multiply is never emitted --
+    and that the default (2.0, Arnett / Villar+2017 = redback >= 1.21) adds exactly that multiply.
 
     WOULD CATCH the flag becoming a traced value (or being compared with ``jnp`` rather than
-    Python ``!=``), which would insert a multiply into every kilonova jaxpr and quietly break
-    the project rule that the default path IS redback.
+    Python ``!=``), which would insert a multiply into the 1.0 jaxpr and break its claim to be
+    redback 1.20's graph exactly, or the default silently losing its factor of two.
     """
     noflag = source_variant("kn_noflag", NOFLAG_SUBS, tmp_path, source=kn.__file__)
     args = (jnp.asarray(kn_epochs(1)[0] * DAY), 0.02, 0.2, 3.0, 4000.0)
     ref = str(jax.make_jaxpr(noflag.bolometric)(*args))
-    got = str(jax.make_jaxpr(kn.bolometric)(*args))
-    two = str(jax.make_jaxpr(partial(kn.bolometric, arnett_prefactor=2.0))(*args))
-    _record("arnett_trace", dict(default_identical_to_flagless_module=bool(got == ref),
-                                 two_differs_from_default=bool(two != got),
-                                 extra_mul_ops_at_2=int(two.count("mul") - got.count("mul")),
-                                 jaxpr_eqns_default=got.count("\n")))
-    assert got == ref, "arnett_prefactor=1.0 emitted ops the flagless module does not"
-    assert two != got, "arnett_prefactor=2.0 emitted the same graph as 1.0"
+    one = str(jax.make_jaxpr(partial(kn.bolometric, arnett_prefactor=1.0))(*args))
+    default = str(jax.make_jaxpr(kn.bolometric)(*args))
+    _record("arnett_trace", dict(one_identical_to_flagless_module=bool(one == ref),
+                                 default_differs_from_one=bool(default != one),
+                                 extra_mul_ops_at_default=int(default.count("mul")
+                                                              - one.count("mul")),
+                                 jaxpr_eqns_one=one.count("\n")))
+    assert one == ref, "arnett_prefactor=1.0 emitted ops the flagless module does not"
+    assert default != one, "the default (2.0) emitted the same graph as arnett_prefactor=1.0"
+    assert default.count("mul") - one.count("mul") == 1, "the default is not ONE extra multiply"
 
 
 def test_arnett_two_is_exactly_double_and_both_paths_differentiate(filters):

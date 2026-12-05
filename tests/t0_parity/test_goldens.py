@@ -345,9 +345,15 @@ def kn_gold():
 def kn_port(kn_gold):
     grid_j = jnp.asarray(kn_gold["grid_s"])
 
+    # The golden is redback 1.15.1 (pinned above), whose diffusion kernel integrates to 1/2: it is
+    # reproduced by the explicit opt-in arnett_prefactor=1.0, not by the port's default 2.0
+    # (Arnett / Villar+2017 = redback >= 1.21). The golden is deliberately NOT regenerated from
+    # 1.21: it carries 1.15's t' > 26.6 t_diff overflow-to-NaN draws, which the divergence test
+    # below exercises. The default is pinned against live redback 1.21 in
+    # tests/test_kilonova_vs_redback.py, and as exactly 2x this path there and in t2_autodiff.
     @jax.jit
     def fn(p):
-        return kn.bolometric(grid_j, p[0], p[1], p[2], p[3])
+        return kn.bolometric(grid_j, p[0], p[1], p[2], p[3], arnett_prefactor=1.0)
 
     P = kn_gold["params"]
     n, m = P.shape[0], kn_gold["grid_s"].size

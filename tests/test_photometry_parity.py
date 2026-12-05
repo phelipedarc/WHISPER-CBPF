@@ -170,8 +170,8 @@ def test_cpu_and_gpu_supernova_agree_to_round_off(_x64):
 
 def test_cpu_and_gpu_kilonova_agree_on_one_filter_set(_x64):
     """Passing the SAME FilterSet object to both sides: the one-component kilonova, redback's grid,
-    and the installed redback's diffusion normalisation (redback 1.21 doubled it: 0.64-1.73 mag
-    here at the port's 1.20 default; ``kilonova.redback_arnett_prefactor``)."""
+    at the port's default normalisation (Villar+2017 = redback >= 1.21; redback <= 1.20 is
+    0.64-1.73 mag fainter here and needs the opt-in ``arnett_prefactor=1.0``)."""
     import whisper_cbpf as wp
     from whisper_cbpf.models.jax.kilonova import redback_arnett_prefactor
     from whisper_cbpf.synphot import filter_set_for
@@ -182,8 +182,9 @@ def test_cpu_and_gpu_kilonova_agree_on_one_filter_set(_x64):
     dl = RA.redback_luminosity_distance_cm(Z, "one_component_kilonova_model")
     cpu = RA.redback_model("one_component_kilonova_model", list(fs.names), redshift=Z,
                            filter_set=fs).predict(p, t, bands)
-    gpu = wp.kilonova_model(list(fs.names), Z, dl, filter_set=fs, mag_floor=99.0,
-                            arnett_prefactor=redback_arnett_prefactor()).predict(p, t, bands)
+    kw = {} if redback_arnett_prefactor() != 1.0 else {"arnett_prefactor": 1.0}  # redback 1.20
+    gpu = wp.kilonova_model(list(fs.names), Z, dl, filter_set=fs, mag_floor=99.0, **kw).predict(
+        p, t, bands)
     assert np.max(np.abs(_mag(cpu) - _mag(gpu))) < 1e-6
 
 

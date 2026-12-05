@@ -28,6 +28,16 @@ DAY = 86400.0
 HORIZON_FACTOR = 2.66
 
 
+def _as_installed_redback():
+    """Keyword arguments that make a JAX kilonova compute what the INSTALLED redback computes.
+
+    Empty with redback >= 1.21: the default (``arnett_prefactor=2.0``, Villar+2017) IS what it
+    computes. redback <= 1.20 kept a kernel that integrates to 1/2, reproduced only by the
+    explicit opt-in ``arnett_prefactor=1.0``."""
+    from whisper_cbpf.models.jax.kilonova import redback_arnett_prefactor
+    return {} if redback_arnett_prefactor() != 1.0 else {"arnett_prefactor": 1.0}
+
+
 def t_diff_days(mej, vej, kappa):
     """Diffusion timescale in days: t_diff = sqrt(TDIFF_CONST * kappa * mej / vej)."""
     return float(np.sqrt(kn.TDIFF_CONST * kappa * mej / vej)) / DAY
@@ -36,7 +46,8 @@ def t_diff_days(mej, vej, kappa):
 def reference_bolometric(t_eval_s, mej, vej, kappa):
     """Adaptive float64 reference for L(t), independent of the JAX code path.
 
-    Integrates the u-form  L = A * int_0^1 f(t*u) * u * exp(-A(1-u^2)) du  with A = t^2/t_d^2,
+    Integrates Arnett's (Villar+2017's) normalisation in the u-form
+    L = 2A * int_0^1 f(t*u) * u * exp(-A(1-u^2)) du  with A = t^2/t_d^2,
     which is smooth on [0, 1]. A fixed grid is deliberately NOT used here: at the short-t_diff
     corner it needs (t/t_d)^2 ~ 1e6 nodes, i.e. it has the very resolution limit this test exists
     to detect.
@@ -62,7 +73,7 @@ def reference_bolometric(t_eval_s, mej, vej, kappa):
         lo = max(0.0, 1.0 - 20.0 / max(amp, 1e-30))                     # concentrate near u = 1
         v1, _ = quad(integ, lo, 1.0, limit=400, epsabs=0, epsrel=1e-12)
         v0 = quad(integ, 0.0, lo, limit=400, epsabs=0, epsrel=1e-12)[0] if lo > 0 else 0.0
-        out.append(amp * (v1 + v0))
+        out.append(2.0 * amp * (v1 + v0))      # 2/td^2: Arnett
     return np.array(out)
 
 
@@ -133,9 +144,9 @@ def test_documented_divergence_from_redback_is_late_time_only():
     jax_L = np.asarray(kn.bolometric(jnp.asarray(t_s), mej, vej, kappa)[0],
                        dtype=np.float64) * kn.LSCALE
     ref_L = reference_bolometric(t_s, mej, vej, kappa)
-    # redback >= 1.21 carries Arnett's factor of two (kilonova.py, ARNETT_PREFACTOR); the
-    # reference below is written with redback 1.20's normalisation
-    rb = rb_L[idx] / kn.redback_arnett_prefactor()
+    # redback <= 1.20 lacks Arnett's factor of two (kilonova.py, ARNETT_PREFACTOR): put it on the
+    # reference's normalisation, which is the default's and redback 1.21's
+    rb = rb_L[idx] * (2.0 / kn.redback_arnett_prefactor())
 
     # the JAX port tracks the converged reference at every epoch, inside the horizon and outside
     assert np.max(np.abs(jax_L - ref_L) / ref_L) < 1e-3, np.abs(jax_L - ref_L) / ref_L
@@ -149,39 +160,40 @@ def test_documented_divergence_from_redback_is_late_time_only():
 
 
 # ---------------------------------------------------------------------------------------
-def test_arnett_prefactor_default_is_redback_and_flag_is_exactly_two():
-    """The Arnett factor-of-2, kept as redback BY PROJECT RULE, exposed as a flag.
+def test_arnett_prefactor_default_is_villar_and_one_is_exactly_half():
+    """The default is Arnett 1982 / Villar+2017 (``arnett_prefactor=2.0``, = redback >= 1.21);
+    ``arnett_prefactor=1.0`` is the explicit opt-in that reproduces redback <= 1.20.
 
-    redback's diffusion kernel integrates to 1/2, not 1: substituting u = (t^2-t'^2)/td^2
-    gives int (t'/td^2) exp(-(t^2-t'^2)/td^2) dt' = 1/2, so at late times -- where all
-    deposited energy escapes -- L converges to L_in/2 instead of L_in. The default
-    reproduces that (parity with redback outweighs the correction); arnett_prefactor=2.0
-    selects the standard Arnett 1982 / Villar+2017 normalisation.
+    redback <= 1.20's diffusion kernel integrates to 1/2, not 1: substituting
+    u = (t^2-t'^2)/td^2 gives int (t'/td^2) exp(-(t^2-t'^2)/td^2) dt' = 1/2, so at late times --
+    where all deposited energy escapes -- its L converges to L_in/2 instead of L_in. redback
+    1.21.0 (commit ac49bf30) restored the factor of two.
     """
     t_s = jnp.asarray(np.geomspace(0.5, 20.0, 24) * DAY)
     mej, vej, kappa = 0.01, 0.2, 1.0
 
     base = np.asarray(kn.bolometric(t_s, mej, vej, kappa)[0])
-    same = np.asarray(kn.bolometric(t_s, mej, vej, kappa, arnett_prefactor=1.0)[0])
-    twice = np.asarray(kn.bolometric(t_s, mej, vej, kappa, arnett_prefactor=2.0)[0])
+    villar = np.asarray(kn.bolometric(t_s, mej, vej, kappa, arnett_prefactor=2.0)[0])
+    old = np.asarray(kn.bolometric(t_s, mej, vej, kappa, arnett_prefactor=1.0)[0])
 
-    # the default IS redback's, bitwise -- the flag must cost nothing when unused
-    assert np.array_equal(base, same)
-    # and the flag is exactly the advertised factor (a single trace-time multiply by 2.0
-    # is exact in binary floating point)
-    assert np.array_equal(twice, 2.0 * base)
+    assert kn.ARNETT_PREFACTOR == 2.0
+    # the default IS Villar's, bitwise
+    assert np.array_equal(base, villar)
+    # and the opt-in is exactly half (a single trace-time multiply by 2.0 is exact in binary
+    # floating point; with 1.0 no multiply is emitted)
+    assert np.array_equal(base, 2.0 * old)
 
-    # the physics claim: with the Arnett normalisation the kernel integrates to 1, so
-    # L -> L_in at late times; with redback's it converges to L_in/2.
+    # the physics claim: with Arnett's normalisation the kernel integrates to 1, so L -> L_in at
+    # late times; with redback <= 1.20's it converges to L_in/2.
     td_d = t_diff_days(mej, vej, kappa)
     t_late = jnp.asarray([100.0 * td_d * DAY])
     m0 = mej * kn.SOLAR_MASS
     av, bv, dv = kn.thermalisation_coeffs(mej, vej)
     L_in = float(kn._heating(t_late, m0, av, bv, dv)[0])
-    ratio_rb = float(kn.bolometric(t_late, mej, vej, kappa)[0][0]) / L_in
-    ratio_ar = float(kn.bolometric(t_late, mej, vej, kappa, arnett_prefactor=2.0)[0][0]) / L_in
-    assert abs(ratio_rb - 0.5) < 1e-3, f"redback normalisation: L/L_in = {ratio_rb}"
-    assert abs(ratio_ar - 1.0) < 2e-3, f"Arnett normalisation: L/L_in = {ratio_ar}"
+    ratio_default = float(kn.bolometric(t_late, mej, vej, kappa)[0][0]) / L_in
+    ratio_old = float(kn.bolometric(t_late, mej, vej, kappa, arnett_prefactor=1.0)[0][0]) / L_in
+    assert abs(ratio_default - 1.0) < 2e-3, f"default (Arnett) normalisation: L/L_in = {ratio_default}"
+    assert abs(ratio_old - 0.5) < 1e-3, f"redback <= 1.20 normalisation: L/L_in = {ratio_old}"
 
     # Threaded through the photometry. The BAND magnitude does not shift uniformly: doubling
     # L also raises T by 2^0.25 on the hot branch, moving the SED, so the band change there
@@ -192,20 +204,20 @@ def test_arnett_prefactor_default_is_redback_and_flag_is_exactly_two():
     trans = np.zeros((1, lam.size)); trans[0][(lam > 4000) & (lam < 5500)] = 1.0
     W, N = kn.ab_weights(lam, trans)
     bidx = jnp.zeros(24, dtype=int)
-    m1 = np.asarray(kn.ab_magnitude(t_s, bidx, W, N, jnp.asarray(lam), 0.01, 1.34e26,
-                                    mej, vej, kappa, 4000.0))
-    m2 = np.asarray(kn.ab_magnitude(t_s, bidx, W, N, jnp.asarray(lam), 0.01, 1.34e26,
-                                    mej, vej, kappa, 4000.0, arnett_prefactor=2.0))
-    # every epoch must brighten (more L can never dim a blackbody band)
-    ok = m1 < 39.0
-    assert np.all((m1 - m2)[ok] > 0.5), (m1 - m2)[ok]
+    m_old = np.asarray(kn.ab_magnitude(t_s, bidx, W, N, jnp.asarray(lam), 0.01, 1.34e26,
+                                       mej, vej, kappa, 4000.0, arnett_prefactor=1.0))
+    m_def = np.asarray(kn.ab_magnitude(t_s, bidx, W, N, jnp.asarray(lam), 0.01, 1.34e26,
+                                       mej, vej, kappa, 4000.0))
+    # every epoch is brighter at the default (more L can never dim a blackbody band)
+    ok = m_old < 39.0
+    assert np.all((m_old - m_def)[ok] > 0.5), (m_old - m_def)[ok]
     # floored branch: both runs at the floor -> exactly the bolometric factor
-    floored1 = np.isclose(np.asarray(kn.bolometric(t_s, mej, vej, kappa, 4000.0)[1]), 4000.0)
-    floored2 = np.isclose(np.asarray(kn.bolometric(t_s, mej, vej, kappa, 4000.0,
-                                                   arnett_prefactor=2.0)[1]), 4000.0)
-    both = floored1 & floored2 & ok
+    floored_old = np.isclose(np.asarray(kn.bolometric(t_s, mej, vej, kappa, 4000.0,
+                                                      arnett_prefactor=1.0)[1]), 4000.0)
+    floored_def = np.isclose(np.asarray(kn.bolometric(t_s, mej, vej, kappa, 4000.0)[1]), 4000.0)
+    both = floored_old & floored_def & ok
     assert both.any(), "no epoch on the floored branch; adjust the time grid"
-    assert np.allclose((m1 - m2)[both], 2.5 * np.log10(2.0), atol=1e-4), (m1 - m2)[both]
+    assert np.allclose((m_old - m_def)[both], 2.5 * np.log10(2.0), atol=1e-4), (m_old - m_def)[both]
 
 
 # ---------------------------------------------------------------------------------------
@@ -244,8 +256,8 @@ KN_CASES = [                           # (mej, vej, kappa, temperature_floor)
 
 @pytest.mark.parametrize("mej,vej,kappa,tf", KN_CASES)
 def test_factory_default_is_redback_at_every_epoch(mej, vej, kappa, tf):
-    """``kilonova_model``'s default grid reproduces the installed redback out to 30 d (with its
-    diffusion normalisation, ``arnett_prefactor=kn.redback_arnett_prefactor()``).
+    """``kilonova_model``'s default reproduces redback (>= 1.21; 1.20 with the explicit
+    ``arnett_prefactor=1.0``) out to 30 d.
 
     It used to follow the converged quadrature only (identity 6), which leaves redback past
     ~2.66 t_diff. Now the default is redback's own 500-node grid and the converged one is
@@ -269,13 +281,13 @@ def test_factory_default_is_redback_at_every_epoch(mej, vej, kappa, tf):
 
         # mag_floor lifted: the red, late epochs of the kappa = 25 case sit past 40 mag, and the
         # default floor would clamp them (a separate deviation)
-        ap = kn.redback_arnett_prefactor()                 # the installed redback's kernel
+        kw = _as_installed_redback()                       # {} with redback >= 1.21
         mag = -2.5 * np.log10(kilonova_model(["a", "b"], z, dl, filter_set=fs, mag_floor=99.0,
-                                             arnett_prefactor=ap).predict(p, t, bands) / 3631.0)
+                                             **kw).predict(p, t, bands) / 3631.0)
         assert np.max(np.abs(mag - ref)) < 1e-6, np.max(np.abs(mag - ref))
 
         conv = -2.5 * np.log10(kilonova_model(["a", "b"], z, dl, filter_set=fs, time_grid=None,
-                                              mag_floor=99.0, arnett_prefactor=ap)
+                                              mag_floor=99.0, **kw)
                                .predict(p, t, bands) / 3631.0)
         late = t > 2.66 * t_diff_days(mej, vej, kappa)     # none for kappa = 25: t_diff = 23 d
         if late.any():
@@ -290,8 +302,9 @@ def test_factory_default_is_redback_at_every_epoch(mej, vej, kappa, tf):
 
 def test_arnett_prefactor_pins_redback_1_20_and_1_21_kernels(monkeypatch):
     """REGRESSION for redback 1.21.0 (commit ac49bf30), which doubled the one-component
-    kilonova's diffusion kernel: the port at its default (1.0) is redback 1.20, at 2.0 it is
-    redback 1.21, both to <= 1e-6 mag, whichever of the two is installed -- the other kernel is
+    kilonova's diffusion kernel: the port at its default (2.0, Villar+2017) is redback 1.21, with
+    the explicit opt-in ``arnett_prefactor=1.0`` it is redback 1.20, both to <= 1e-6 mag,
+    whichever of the two is installed -- the other kernel is
     rebuilt in-process by scaling redback's ``_kilonova_diffusion_luminosity``, which is linear
     in the heating rate. And ``redback_arnett_prefactor`` reads the installed one correctly:
     redback's kernel on a constant heating rate must tend to ``prefactor / 2``."""
@@ -325,7 +338,7 @@ def test_arnett_prefactor_pins_redback_1_20_and_1_21_kernels(monkeypatch):
                                 lambda *a, s=scale, **k: s * kernel(*a, **k))
             ref = _redback_band_magnitudes("one_component_kilonova_model", t, bidx, fs, z, **p)
             m = kilonova_model(["a", "b"], z, dl, filter_set=fs, mag_floor=99.0,
-                               **({} if prefactor == 1.0 else {"arnett_prefactor": prefactor}))
+                               **({} if prefactor == 2.0 else {"arnett_prefactor": prefactor}))
             mags[version] = -2.5 * np.log10(m.predict(p, t, np.array(["a", "b"])[bidx]) / 3631.0)
             assert np.max(np.abs(mags[version] - ref)) < 1e-6, (
                 version, np.max(np.abs(mags[version] - ref)))
@@ -355,8 +368,7 @@ def test_two_component_default_is_the_sum_of_two_redback_one_component_calls():
                  dict(mej=0.04, vej=0.12, kappa=12.0, temperature_floor=1500.0)]
         flux = sum(10 ** (-0.4 * _redback_band_magnitudes("one_component_kilonova_model", t,
                                                            bidx, fs, z, **c)) for c in comps)
-        m = kilonova_two_model(["a", "b"], z, dl, filter_set=fs,
-                               arnett_prefactor=kn.redback_arnett_prefactor())
+        m = kilonova_two_model(["a", "b"], z, dl, filter_set=fs, **_as_installed_redback())
         p = {f"{k}_{c}": v for c, comp in zip(("blue", "red"), comps) for k, v in comp.items()}
         mag = -2.5 * np.log10(m.predict(p, t, np.array(["a", "b"])[bidx]) / 3631.0)
         assert np.max(np.abs(mag + 2.5 * np.log10(flux))) < 1e-6
@@ -431,9 +443,9 @@ def test_a_pre_merger_epoch_moves_the_jax_and_cpu_grids_alike():
         dl = RA.redback_luminosity_distance_cm(z, "one_component_kilonova_model")
         t = np.concatenate([[-2.0, -0.5], np.geomspace(0.3, 15.0, 15)])
         b = np.array(["lsstg", "lsstr"] + bands * 5)
-        ap = kn.redback_arnett_prefactor()
-        one = kilonova_model(bands, z, dl, mag_floor=99.0, arnett_prefactor=ap)
-        two = kilonova_two_model(bands, z, dl, mag_floor=99.0, arnett_prefactor=ap)
+        kw = _as_installed_redback()                       # {} with redback >= 1.21
+        one = kilonova_model(bands, z, dl, mag_floor=99.0, **kw)
+        two = kilonova_two_model(bands, z, dl, mag_floor=99.0, **kw)
         pairs = [(RA.redback_model("one_component_kilonova_model", bands, redshift=z), one, {}),
                  (wp.get_model("two_component_kilonova"), two, two.param_aliases)]
         rng = np.random.default_rng(0)
@@ -502,7 +514,7 @@ def test_two_component_names_pair_with_the_cpu_model_through_param_aliases():
         z = 0.0098
         dl = RA.redback_luminosity_distance_cm(z, "one_component_kilonova_model")
         m = register_kilonova_two(["ztfg", "ztfr"], z, dl, name="kn2_alias_test",
-                                  arnett_prefactor=kn.redback_arnett_prefactor())
+                                  **_as_installed_redback())
         aliases = wp.get_model("kn2_alias_test").param_aliases
         assert aliases == m.param_aliases and sorted(aliases) == sorted(m.parameters)
         cpu_names = [p for p in tck.PARAMETERS if p != "redshift"]
