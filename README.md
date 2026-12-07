@@ -1,7 +1,7 @@
 # WHISPER-CBPF
 
 <p align="left">
-  <img src="logo.png" width="620" title="WHISPER Logo">
+  <img src="logo.png" width="610" title="WHISPER Logo">
 </p>
 
 
