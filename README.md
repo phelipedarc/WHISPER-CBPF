@@ -1,5 +1,10 @@
 # WHISPER-CBPF
 
+<p align="left">
+  <img src="logo.png" width="620" title="WHISPER Logo">
+</p>
+
+
 Bayesian model comparison for astronomical transient light curves (supernovae, kilonovae and tidal
 disruption events) on CPU or GPU, from a survey alert to a ranked, checked and explained answer.
 WHISPER is the inference core of the transient pipeline being integrated at CBPF, and is open to
